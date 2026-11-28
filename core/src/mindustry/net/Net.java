@@ -84,6 +84,11 @@ public class Net{
         this.provider = provider;
     }
 
+    /** True only for the explicit internal loopback provider, never for normal hosting. */
+    public boolean isLoopbackOnly(){
+        return provider instanceof ArcNetProvider arc && arc.isLoopbackOnly();
+    }
+
     public void handleException(Throwable e){
         if(e instanceof ArcNetException){
             Core.app.post(() -> showError(new IOException("mismatch", e)));

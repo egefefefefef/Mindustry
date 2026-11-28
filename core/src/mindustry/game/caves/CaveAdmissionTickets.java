@@ -12,7 +12,8 @@ import java.util.function.LongSupplier;
 /**
  * Short-lived, single-use bearer tickets for a future isolated cave server.
  *
- * This class is NOT connected to NetServer, process IPC, or gameplay. A trusted
+ * NetServer can optionally enforce these tickets on an isolated loopback cave
+ * listener, but no process IPC, router, or gameplay uses this gate yet. A trusted
  * parent must issue a ticket only after authenticating the original connection,
  * transfer it to the child over a protected channel, and revoke it on disconnect.
  * TLS or an equivalent protected route is still required if a ticket can traverse

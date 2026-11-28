@@ -44,16 +44,19 @@ internal cave service must authenticate requests and reject unauthorized game
 connections before this transport can be enabled. Tests check the actual bound
 socket addresses and normal discovery configuration.
 
-`CaveAdmissionTickets` adds a bounded, expiring, one-use bearer-ticket store for
-future child-server admission. It restores only the identity assigned by the
-trusted issuer, invalidates previous tickets on reissue, allows explicit
-revocation, and forgets all tickets when closed. Concurrent redemption tests
-ensure a ticket can succeed only once. **It is not connected to NetServer or
-IPC and is not an authentication system by itself.** The real parent must
-verify the original connection, pass the ticket to the child via a protected
-channel, revoke on disconnect and route the admitted connection. Restarting a
-child invalidates all outstanding tickets; bearer tokens require protection in
-transit. Do not enable the private listener until this integration is tested.
+`CaveAdmissionTickets` provides a bounded, expiring, one-use bearer-ticket
+store. `NetServer.requireCaveAdmission` now optionally enforces these tickets
+before processing a connection, only on a headless cave world using a loopback
+provider. It restores the issuer's identity and team, rejects replay, and keeps
+ordinary servers unchanged. Handler-level tests exercise these rules; they do
+not prove real network routing or crash-safe transfer. This gate is not enabled
+in the game and **is not an authentication system by itself**: the real parent
+must authenticate the original connection, privately provide a ticket to the
+child, revoke on disconnect, and safely route the admitted connection. The
+current ticket covers identity and team, not every player attribute; the future
+router must prevent name or appearance spoofing too. Restart invalidates all
+outstanding tickets. Bearer tokens require protection in transit. Do not enable
+the private listener until the complete integration is tested.
 
 `CaveNetworkCheckpoint` is a separate, disconnected prototype for storing a
 surface snapshot, a cave snapshot and player world/team locations in a single

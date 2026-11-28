@@ -390,6 +390,9 @@ public class ArcNetProvider implements NetProvider{
         }
     }
 
+    /** Whether the server listener is restricted to IPv4 loopback and LAN discovery is disabled. */
+    public boolean isLoopbackOnly(){ return loopbackOnly; }
+
     @Override
     public void hostServer(int port) throws IOException{
         connections.clear();
