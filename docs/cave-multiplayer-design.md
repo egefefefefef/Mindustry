@@ -44,6 +44,17 @@ internal cave service must authenticate requests and reject unauthorized game
 connections before this transport can be enabled. Tests check the actual bound
 socket addresses and normal discovery configuration.
 
+`CaveAdmissionTickets` adds a bounded, expiring, one-use bearer-ticket store for
+future child-server admission. It restores only the identity assigned by the
+trusted issuer, invalidates previous tickets on reissue, allows explicit
+revocation, and forgets all tickets when closed. Concurrent redemption tests
+ensure a ticket can succeed only once. **It is not connected to NetServer or
+IPC and is not an authentication system by itself.** The real parent must
+verify the original connection, pass the ticket to the child via a protected
+channel, revoke on disconnect and route the admitted connection. Restarting a
+child invalidates all outstanding tickets; bearer tokens require protection in
+transit. Do not enable the private listener until this integration is tested.
+
 `CaveNetworkCheckpoint` is a separate, disconnected prototype for storing a
 surface snapshot, a cave snapshot and player world/team locations in a single
 bounded, SHA-256-checked file. A flushed temporary file is atomically renamed
