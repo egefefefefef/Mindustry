@@ -72,8 +72,9 @@ while the parent JVM is hosting the surface. Its experimental opt-in wire-frame
 mode retains generated packets without resolving their entity references in the
 wrong world, verifies packet direction and envelope bounds, and leaves framework
 messages local to each ArcNet connection. `CaveRelayLink` implements a bounded,
-per-player loopback leg with a private handshake, fail-closed queue handling and
-close notification; it is not attached to gameplay. ArcNet does not report the
+per-player loopback leg with a private handshake, fail-closed bounded queue and
+idempotent close notification; it is not attached to gameplay. A fault-injection
+test stalls its receiver and verifies that queue overflow closes the connection. ArcNet does not report the
 original protocol to its receive listener, so child-to-parent UDP/TCP reliability
 cannot currently be preserved by this link. A complete router still must manage
 authenticated handoffs, ordering, congestion, transport semantics, and boundaries
