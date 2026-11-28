@@ -58,6 +58,17 @@ router must prevent name or appearance spoofing too. Restart invalidates all
 outstanding tickets. Bearer tokens require protection in transit. Do not enable
 the private listener until the complete integration is tested.
 
+`CaveNetworkService` is an isolated, disposable headless cave server for
+integration work. It loads an unpaired cave snapshot, advances the real world in
+its own JVM, listens on loopback, enforces ticket admission, and accepts a small
+control protocol over inherited process pipes. Its control channel stops the
+child when the parent closes the pipe. It is not launched by either gameplay
+host, does not forward real players, does not synchronize inventory, and does
+not write paired saves. Do not use its state as authoritative production data.
+An integration test runs the child alongside a separate surface world and uses
+ArcNet clients to check admission and replay rejection; it is not a playable
+multiplayer transfer or graphical client test.
+
 `CaveNetworkCheckpoint` is a separate, disconnected prototype for storing a
 surface snapshot, a cave snapshot and player world/team locations in a single
 bounded, SHA-256-checked file. A flushed temporary file is atomically renamed

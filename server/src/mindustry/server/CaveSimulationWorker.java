@@ -142,11 +142,17 @@ public final class CaveSimulationWorker{
     }
     /** Initialize only in a fresh isolated JVM. */
     static void initializeWorld(Path input, Path data) throws Exception{
+        initializeWorld(input, data, new Net(null));
+    }
+
+    /** The network variant is used only by the isolated, opt-in server prototype. */
+    static void initializeWorld(Path input, Path data, Net isolatedNet) throws Exception{
+        if(isolatedNet == null) throw new IllegalArgumentException("Missing isolated network");
         // The child has its own Arc globals and its own empty data directory.
         Core.settings.setDataDirectory(new Fi(data.toFile()));
         Vars.headless = true;
         Vars.loadLocales = false;
-        Vars.net = new Net(null);
+        Vars.net = isolatedNet;
         Vars.tree = new FileTree();
         Vars.init();
         // The parent permits cave content only with this preference enabled;
