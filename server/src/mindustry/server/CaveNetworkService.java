@@ -105,8 +105,9 @@ public final class CaveNetworkService{
                     out.writeByte(quit); out.flush();
                     break;
                 }else if(command == status){
-                    double[] snapshot = onMain(() -> new double[]{state.tick, mindustry.gen.Groups.player.size()});
-                    out.writeByte(status); out.writeDouble(snapshot[0]); out.writeInt((int)snapshot[1]); out.flush();
+                    double[] snapshot = onMain(() -> new double[]{state.tick, mindustry.gen.Groups.player.size(), mindustry.gen.Groups.weather.size()});
+                    out.writeByte(status); out.writeDouble(snapshot[0]);
+                    out.writeInt((int)snapshot[1]); out.writeInt((int)snapshot[2]); out.flush();
                 }else if(command == issue){
                     String player = in.readUTF(), usid = in.readUTF();
                     int team = in.readInt();

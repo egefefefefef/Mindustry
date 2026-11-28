@@ -6,6 +6,8 @@ import arc.net.NetListener;
 import arc.net.Server;
 import arc.struct.Seq;
 import mindustry.content.Blocks;
+import mindustry.content.Weathers;
+import mindustry.type.Weather.WeatherEntry;
 import mindustry.core.GameState.State;
 import mindustry.core.Version;
 import mindustry.game.Team;
@@ -44,6 +46,7 @@ class CaveNetworkProcessTests{
 
     @Test void isolatedCaveTicksAndAuthenticatesRealConnectionsWithoutReplacingSurface() throws Exception{
         boolean previous = Core.settings.getBool("experimental-caves", false);
+        var previousGraphics = Core.graphics;
         Process child = null;
         ExecutorService reads = Executors.newSingleThreadExecutor();
         RelayHarness first = null;
@@ -56,7 +59,15 @@ class CaveNetworkProcessTests{
             state.rules.caves = true;
             Core.settings.put("experimental-caves", true);
             world.tile(5, 5).setBlock(Blocks.copperWall, Team.sharded);
+            var surfaceRain = new WeatherEntry(Weathers.rain);
+            surfaceRain.always = true;
+            state.rules.weather.add(surfaceRain);
             CaveWorldTransfer.createCave(12345);
+            // Simulate an old cave save with an invalid weather rule. The live
+            // child must still suppress it while surface rain remains active.
+            var staleCaveRain = new WeatherEntry(Weathers.rain);
+            staleCaveRain.always = true;
+            state.rules.weather.add(staleCaveRain);
             byte[] cave = CaveSaveStore.instance.captureWorld();
             CaveWorldTransfer.travel();
             assertFalse(state.rules.caveInterior);
@@ -84,10 +95,14 @@ class CaveNetworkProcessTests{
             assertArrayEquals(mindustry.game.caves.CaveSimulationExchange.digest(snapshot), digest);
 
             double before = tick(out, in, reads);
+            assertEquals(surfaceTick, state.tick, "Child cannot mutate the parent world");
+            Core.graphics = new arc.mock.MockGraphics(){ @Override public float getDeltaTime(){ return 1f / 60f; } };
+            logic.update();
+            assertTrue(state.tick > surfaceTick, "Surface world advances independently");
+            assertTrue(Weathers.rain.isActive(), "Surface rain must remain active");
             Thread.sleep(250);
             double after = tick(out, in, reads);
             assertTrue(after > before, "Child must advance its own world without a step request");
-            assertEquals(surfaceTick, state.tick, "Child cannot mutate the parent world");
             assertSame(Blocks.copperWall, world.tile(5, 5).block());
 
             String token1 = issue(out, in, reads, "player-one", "session-one");
@@ -142,6 +157,7 @@ class CaveNetworkProcessTests{
             if(rejected != null) rejected.stop();
             if(child != null && child.isAlive()) child.destroyForcibly();
             reads.shutdownNow();
+            Core.graphics = previousGraphics;
             Core.settings.put("experimental-caves", previous);
         }
     }
@@ -173,6 +189,7 @@ class CaveNetworkProcessTests{
             try(var control = CaveNetworkClient.launch(command, log, snapshot, port, 30000)){
                 assertTrue(control.status().tick() >= 0);
                 assertEquals(0, control.status().players());
+                assertEquals(0, control.status().weather());
                 String token = control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.sharded.id, "Player", "en", 0xff00ffff, false), 30000);
                 control.revoke("player");
                 var disconnected = new CountDownLatch(1);
@@ -315,6 +332,7 @@ class CaveNetworkProcessTests{
         assertEquals(CaveNetworkService.status, read(reads, in::readUnsignedByte));
         double tick = read(reads, in::readDouble);
         read(reads, in::readInt); // connected player count
+        assertEquals(0, read(reads, in::readInt), "Cave must not create weather");
         return tick;
     }
 
@@ -322,7 +340,9 @@ class CaveNetworkProcessTests{
         out.writeByte(CaveNetworkService.status); out.flush();
         assertEquals(CaveNetworkService.status, read(reads, in::readUnsignedByte));
         read(reads, in::readDouble);
-        return read(reads, in::readInt);
+        int players = read(reads, in::readInt);
+        assertEquals(0, read(reads, in::readInt), "Cave must not create weather");
+        return players;
     }
 
     private static String issue(DataOutputStream out, DataInputStream in, ExecutorService reads, String player, String usid) throws Exception{

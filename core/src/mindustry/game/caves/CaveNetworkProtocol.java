@@ -2,7 +2,7 @@ package mindustry.game.caves;
 
 /** Internal parent/child protocol, not a public game or client protocol. */
 public final class CaveNetworkProtocol{
-    public static final int magic = 0x434e5331, version = 2;
+    public static final int magic = 0x434e5331, version = 3;
     public static final int status = 1, issue = 2, revoke = 3, quit = 4;
     private CaveNetworkProtocol(){}
 }
