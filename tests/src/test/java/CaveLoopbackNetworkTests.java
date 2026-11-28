@@ -76,12 +76,15 @@ class CaveLoopbackNetworkTests{
                 assertTrue(socket.isConnected());
             }
         }finally{
-            server.stop();
             Thread thread = (Thread)field(provider, "serverThread");
-            if(thread != null){
-                thread.join(TimeUnit.SECONDS.toMillis(5));
-                assertFalse(thread.isAlive(), "Network thread must stop");
-            }
+            // Arc Server.run resets its shutdown flag at entry. A stop issued
+            // before that entry can be lost, so retry until the thread exits.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            do{
+                server.stop();
+                if(thread != null) thread.join(100);
+            }while(thread != null && thread.isAlive() && System.nanoTime() < deadline);
+            if(thread != null) assertFalse(thread.isAlive(), "Network thread must stop");
         }
     }
 
