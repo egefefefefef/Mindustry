@@ -71,9 +71,13 @@ so a future surface-side relay client can safely receive client-only packets eve
 while the parent JVM is hosting the surface. Its experimental opt-in wire-frame
 mode retains generated packets without resolving their entity references in the
 wrong world, verifies packet direction and envelope bounds, and leaves framework
-messages local to each ArcNet connection. A relay still must manage authenticated
-handoffs, ordering, congestion, TCP/UDP semantics, connection failure, and packet
-queue boundaries. This is only a transport prerequisite, not an implemented relay.
+messages local to each ArcNet connection. `CaveRelayLink` implements a bounded,
+per-player loopback leg with a private handshake, fail-closed queue handling and
+close notification; it is not attached to gameplay. ArcNet does not report the
+original protocol to its receive listener, so child-to-parent UDP/TCP reliability
+cannot currently be preserved by this link. A complete router still must manage
+authenticated handoffs, ordering, congestion, transport semantics, and boundaries
+between old and new worlds.
 
 `CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
 snapshot hash, protocol and port, and discards the process on timeout or protocol

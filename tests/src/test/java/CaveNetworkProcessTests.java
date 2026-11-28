@@ -12,6 +12,7 @@ import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveWorldTransfer;
 import mindustry.game.caves.CaveNetworkClient;
 import mindustry.game.caves.CaveAdmissionTickets;
+import mindustry.game.caves.CaveRelayLink;
 import mindustry.gen.ConnectConfirmCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -43,7 +44,8 @@ class CaveNetworkProcessTests{
         boolean previous = Core.settings.getBool("experimental-caves", false);
         Process child = null;
         ExecutorService reads = Executors.newSingleThreadExecutor();
-        Client first = null, second = null, rejected = null;
+        CaveRelayLink first = null;
+        Client second = null, rejected = null;
         Path log = directory.resolve("child.log");
         try{
             logic.reset();
@@ -90,9 +92,10 @@ class CaveNetworkProcessTests{
             String token2 = issue(out, in, reads, "player-two", "session-two");
             var firstReady = new CountDownLatch(1);
             var secondReady = new CountDownLatch(1);
-            first = connectThroughWireFrames(port, token1, firstReady);
+            var firstClosed = new CountDownLatch(1);
+            first = connectThroughWireFrames(port, token1, firstReady, firstClosed);
             assertTrue(firstReady.await(20, TimeUnit.SECONDS), "First client should receive cave world");
-            first.sendTCP(new ConnectConfirmCallPacket());
+            first.send(captureClientFrame(new ConnectConfirmCallPacket()), true);
             second = connect(port, token2, "Two", secondReady, null);
             assertTrue(secondReady.await(20, TimeUnit.SECONDS), "Second client should receive cave world");
             second.sendTCP(new ConnectConfirmCallPacket());
@@ -109,6 +112,19 @@ class CaveNetworkProcessTests{
             rejected = connect(port, token1, "Replay", null, new Rejection(rejectedClosed, unexpectedWorld));
             assertTrue(rejectedClosed.await(20, TimeUnit.SECONDS), "Replayed token must be rejected");
             assertFalse(unexpectedWorld.get(), "Rejected client must not receive the cave world");
+            first.close();
+            assertTrue(firstClosed.await(5, TimeUnit.SECONDS));
+            assertTrue(first.isClosed());
+            CaveRelayLink closedLink = first;
+            assertThrows(IOException.class, () -> closedLink.send(captureClientFrame(new ConnectConfirmCallPacket()), true));
+            closedLink.close(); // idempotent
+            deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            do{
+                connectedPlayers = players(out, in, reads);
+                if(connectedPlayers == 1) break;
+                Thread.sleep(50);
+            }while(System.nanoTime() < deadline);
+            assertEquals(1, connectedPlayers, "Closing one relay must leave the other player active");
             assertSame(Blocks.copperWall, world.tile(5, 5).block());
             assertFalse(state.rules.caveInterior);
             out.writeByte(CaveNetworkService.quit); out.flush();
@@ -119,7 +135,7 @@ class CaveNetworkProcessTests{
             String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
             throw new IllegalStateException("Isolated cave process test failed. Child log: " + childLog, failure);
         }finally{
-            if(first != null) first.stop();
+            if(first != null) first.close();
             if(second != null) second.stop();
             if(rejected != null) rejected.stop();
             if(child != null && child.isAlive()) child.destroyForcibly();
@@ -178,37 +194,35 @@ class CaveNetworkProcessTests{
 
     private record Rejection(CountDownLatch disconnected, AtomicBoolean worldReceived){}
 
-    /** Simulate the isolated leg of a relay, while preserving actual socket frames. */
-    private static Client connectThroughWireFrames(int port, String token, CountDownLatch worldReady) throws Exception{
-        var client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false, true));
+    /** Exercise the isolated leg of the relay over real sockets. */
+    private static CaveRelayLink connectThroughWireFrames(int port, String token, CountDownLatch worldReady, CountDownLatch closed) throws Exception{
         var downstream = new ArcNetProvider.PacketSerializer(true);
         var externalClientDecoder = new ArcNetProvider.PacketSerializer(false);
-        client.addListener(new NetListener(){
-            @Override public void received(Connection con, Object object){
-                if(!(object instanceof ArcNetProvider.PacketSerializer.WirePacket wire)) return;
-                ByteBuffer forwarded = ByteBuffer.allocate(wire.size());
-                downstream.write(forwarded, wire);
-                forwarded.flip();
-                Object decoded = externalClientDecoder.read(forwarded);
-                if(decoded instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) worldReady.countDown();
-            }
-        });
-        client.start();
-        try{
-            client.connect(10000, "127.0.0.1", port, port);
-            var packet = new ConnectPacket();
-            packet.name = "Untrusted Name";
-            packet.locale = "en";
-            packet.versionType = Version.type;
-            packet.mods = new Seq<>();
-            packet.usid = token;
-            packet.uuid = Base64.getEncoder().encodeToString(new byte[8]);
-            client.sendTCP(packet);
-            return client;
-        }catch(Exception failure){
-            client.stop();
-            throw failure;
-        }
+        var packet = new ConnectPacket();
+        packet.name = "Untrusted Name";
+        packet.locale = "en";
+        packet.versionType = Version.type;
+        packet.mods = new Seq<>();
+        packet.usid = "original session is not a cave ticket";
+        packet.uuid = Base64.getEncoder().encodeToString(new byte[8]);
+        var link = CaveRelayLink.open(port, 10000, token, packet, wire -> {
+            ByteBuffer forwarded = ByteBuffer.allocate(wire.size());
+            downstream.write(forwarded, wire);
+            forwarded.flip();
+            Object decoded = externalClientDecoder.read(forwarded);
+            if(decoded instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) worldReady.countDown();
+        }, closed::countDown);
+        assertEquals("original session is not a cave ticket", packet.usid, "Do not mutate the source handshake");
+        return link;
+    }
+
+    private static ArcNetProvider.PacketSerializer.WirePacket captureClientFrame(mindustry.net.Packet packet){
+        var client = new ArcNetProvider.PacketSerializer(false);
+        var server = new ArcNetProvider.PacketSerializer(true, true);
+        ByteBuffer buffer = ByteBuffer.allocate(32772);
+        client.write(buffer, packet);
+        buffer.flip();
+        return (ArcNetProvider.PacketSerializer.WirePacket)server.read(buffer);
     }
 
     private static Client connect(int port, String token, String name, CountDownLatch worldReady, Rejection rejection) throws Exception{
