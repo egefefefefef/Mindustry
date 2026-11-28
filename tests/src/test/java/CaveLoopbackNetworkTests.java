@@ -34,7 +34,9 @@ class CaveLoopbackNetworkTests{
         ByteBuffer wire = ByteBuffer.allocate(1024);
         server.write(wire, source);
         wire.flip();
-        var received = assertInstanceOf(StreamBegin.class, client.read(wire.duplicate()));
+        Object packet = client.read(wire.duplicate());
+        assertTrue(packet instanceof StreamBegin);
+        var received = (StreamBegin)packet;
         assertEquals(source.id, received.id);
         assertEquals(source.total, received.total);
         assertThrows(RuntimeException.class, () -> server.read(wire.duplicate()),
