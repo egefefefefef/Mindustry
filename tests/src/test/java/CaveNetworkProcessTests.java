@@ -201,6 +201,7 @@ class CaveNetworkProcessTests{
         final Server listener = new Server(45000, 25000, new ArcNetProvider.PacketSerializer(true, true));
         final Client external = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
         final AtomicReference<CaveRelayLink> route = new AtomicReference<>();
+        final AtomicBoolean stopped = new AtomicBoolean();
         CaveRelayLink link;
         Thread serverThread;
 
@@ -257,6 +258,7 @@ class CaveNetworkProcessTests{
         }
 
         @Override public void close(){
+            if(!stopped.compareAndSet(false, true)) return;
             if(link != null) link.close();
             external.stop();
             listener.stop();
