@@ -3,6 +3,7 @@ import arc.net.Client;
 import arc.net.Connection;
 import arc.net.DcReason;
 import arc.net.NetListener;
+import arc.net.Server;
 import arc.struct.Seq;
 import mindustry.content.Blocks;
 import mindustry.core.GameState.State;
@@ -31,6 +32,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static mindustry.Vars.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -44,7 +46,7 @@ class CaveNetworkProcessTests{
         boolean previous = Core.settings.getBool("experimental-caves", false);
         Process child = null;
         ExecutorService reads = Executors.newSingleThreadExecutor();
-        CaveRelayLink first = null;
+        RelayHarness first = null;
         Client second = null, rejected = null;
         Path log = directory.resolve("child.log");
         try{
@@ -93,9 +95,9 @@ class CaveNetworkProcessTests{
             var firstReady = new CountDownLatch(1);
             var secondReady = new CountDownLatch(1);
             var firstClosed = new CountDownLatch(1);
-            first = connectThroughWireFrames(port, token1, firstReady, firstClosed);
-            assertTrue(firstReady.await(20, TimeUnit.SECONDS), "First client should receive cave world");
-            first.send(captureClientFrame(new ConnectConfirmCallPacket()), true);
+            first = RelayHarness.start(port, token1, firstReady, firstClosed);
+            assertTrue(firstReady.await(20, TimeUnit.SECONDS), "First client should receive cave world through the relay");
+            first.external.sendTCP(new ConnectConfirmCallPacket());
             second = connect(port, token2, "Two", secondReady, null);
             assertTrue(secondReady.await(20, TimeUnit.SECONDS), "Second client should receive cave world");
             second.sendTCP(new ConnectConfirmCallPacket());
@@ -114,8 +116,8 @@ class CaveNetworkProcessTests{
             assertFalse(unexpectedWorld.get(), "Rejected client must not receive the cave world");
             first.close();
             assertTrue(firstClosed.await(5, TimeUnit.SECONDS));
-            assertTrue(first.isClosed());
-            CaveRelayLink closedLink = first;
+            assertTrue(first.link.isClosed());
+            CaveRelayLink closedLink = first.link;
             assertThrows(IOException.class, () -> closedLink.send(captureClientFrame(new ConnectConfirmCallPacket()), true));
             closedLink.close(); // idempotent
             deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
@@ -194,26 +196,76 @@ class CaveNetworkProcessTests{
 
     private record Rejection(CountDownLatch disconnected, AtomicBoolean worldReceived){}
 
-    /** Exercise the isolated leg of the relay over real sockets. */
-    private static CaveRelayLink connectThroughWireFrames(int port, String token, CountDownLatch worldReady, CountDownLatch closed) throws Exception{
-        var downstream = new ArcNetProvider.PacketSerializer(true);
-        var externalClientDecoder = new ArcNetProvider.PacketSerializer(false);
-        var packet = new ConnectPacket();
-        packet.name = "Untrusted Name";
-        packet.locale = "en";
-        packet.versionType = Version.type;
-        packet.mods = new Seq<>();
-        packet.usid = "original session is not a cave ticket";
-        packet.uuid = Base64.getEncoder().encodeToString(new byte[8]);
-        var link = CaveRelayLink.open(port, 10000, token, packet, wire -> {
-            ByteBuffer forwarded = ByteBuffer.allocate(wire.size());
-            downstream.write(forwarded, wire);
-            forwarded.flip();
-            Object decoded = externalClientDecoder.read(forwarded);
-            if(decoded instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) worldReady.countDown();
-        }, closed::countDown);
-        assertEquals("original session is not a cave ticket", packet.usid, "Do not mutate the source handshake");
-        return link;
+    /** Test-only external listener: not wired to the real surface server. */
+    private static final class RelayHarness implements AutoCloseable{
+        final Server listener = new Server(45000, 25000, new ArcNetProvider.PacketSerializer(true, true));
+        final Client external = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
+        final AtomicReference<CaveRelayLink> route = new AtomicReference<>();
+        CaveRelayLink link;
+        Thread serverThread;
+
+        static RelayHarness start(int childPort, String token, CountDownLatch worldReady, CountDownLatch closed) throws Exception{
+            var harness = new RelayHarness();
+            try{
+                InetAddress address = InetAddress.getByName("127.0.0.1");
+                int port;
+                try(var tcp = new ServerSocket(0, 1, address)){
+                    port = tcp.getLocalPort();
+                    try(var udp = new DatagramSocket(new InetSocketAddress(address, port))){ assertEquals(port, udp.getLocalPort()); }
+                }
+                var connected = new CountDownLatch(1);
+                var connection = new AtomicReference<Connection>();
+                harness.listener.addListener(new NetListener(){
+                    @Override public void connected(Connection con){ connection.set(con); connected.countDown(); }
+                    @Override public void received(Connection con, Object object){
+                        CaveRelayLink link = harness.route.get();
+                        if(object instanceof ArcNetProvider.PacketSerializer.WirePacket wire && link != null){
+                            try{ link.send(wire, true); }catch(IOException failure){ con.close(DcReason.error); }
+                        }
+                    }
+                });
+                harness.external.addListener(new NetListener(){
+                    @Override public void received(Connection con, Object object){
+                        if(object instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) worldReady.countDown();
+                    }
+                });
+                var endpoint = new InetSocketAddress(address, port);
+                harness.listener.bind(endpoint, endpoint);
+                harness.serverThread = new Thread(harness.listener::run, "Test surface relay");
+                harness.serverThread.setDaemon(true);
+                harness.serverThread.start();
+                harness.external.start();
+                harness.external.connect(10000, "127.0.0.1", port, port);
+                assertTrue(connected.await(10, TimeUnit.SECONDS));
+                var packet = new ConnectPacket();
+                packet.name = "Untrusted Name";
+                packet.locale = "en";
+                packet.versionType = Version.type;
+                packet.mods = new Seq<>();
+                packet.usid = "original session is not a cave ticket";
+                packet.uuid = Base64.getEncoder().encodeToString(new byte[8]);
+                harness.link = CaveRelayLink.open(childPort, 10000, token, packet, wire -> {
+                    if(connection.get().sendTCP(wire) <= 0) throw new IllegalStateException("External connection closed");
+                }, closed::countDown);
+                harness.route.set(harness.link);
+                assertEquals("original session is not a cave ticket", packet.usid, "Do not mutate the source handshake");
+                return harness;
+            }catch(Throwable failure){
+                harness.close();
+                throw failure;
+            }
+        }
+
+        @Override public void close(){
+            if(link != null) link.close();
+            external.stop();
+            listener.stop();
+            try{
+                if(serverThread != null) serverThread.join(5000);
+                external.dispose();
+                listener.dispose();
+            }catch(Exception failure){ throw new IllegalStateException(failure); }
+        }
     }
 
     private static ArcNetProvider.PacketSerializer.WirePacket captureClientFrame(mindustry.net.Packet packet){
