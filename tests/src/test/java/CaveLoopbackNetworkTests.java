@@ -1,6 +1,7 @@
 import arc.net.Server;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Packets.StreamBegin;
+import mindustry.gen.SendChatMessageCallPacket;
 import java.nio.ByteBuffer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -41,6 +42,36 @@ class CaveLoopbackNetworkTests{
         assertEquals(source.total, received.total);
         assertThrows(RuntimeException.class, () -> server.read(wire.duplicate()),
             "Server endpoint must reject client-only packets");
+    }
+
+    @Test void relayKeepsGeneratedPacketBytesWithoutDecodingInTheWrongWorld(){
+        var sender = new ArcNetProvider.PacketSerializer(false);
+        var relayInbound = new ArcNetProvider.PacketSerializer(true, true);
+        var destination = new ArcNetProvider.PacketSerializer(true);
+        var message = new SendChatMessageCallPacket();
+        message.message = "A generated call should remain intact ".repeat(20);
+        ByteBuffer original = ByteBuffer.allocate(4096);
+        sender.write(original, message);
+        original.flip();
+        Object retained = relayInbound.read(original.duplicate());
+        assertTrue(retained instanceof ArcNetProvider.PacketSerializer.WirePacket);
+        assertEquals(original.remaining(), ((ArcNetProvider.PacketSerializer.WirePacket)retained).size());
+        ByteBuffer forwarded = ByteBuffer.allocate(4096);
+        sender.write(forwarded, retained);
+        forwarded.flip();
+        assertEquals(original, forwarded, "Compressed packet must remain byte-for-byte unchanged");
+        Object result = destination.read(forwarded);
+        assertTrue(result instanceof SendChatMessageCallPacket);
+        var received = (SendChatMessageCallPacket)result;
+        received.handled();
+        assertEquals(message.message, received.message);
+        assertThrows(RuntimeException.class, () -> destination.write(ByteBuffer.allocate(4096), retained),
+            "Client-to-server call cannot be sent toward a client");
+
+        ByteBuffer truncated = ByteBuffer.wrap(new byte[]{original.get(0), 0, 10, 0, 1});
+        assertThrows(RuntimeException.class, () -> relayInbound.read(truncated));
+        ByteBuffer badCompression = ByteBuffer.wrap(new byte[]{original.get(0), 0, 1, 2, 0});
+        assertThrows(RuntimeException.class, () -> relayInbound.read(badCompression));
     }
 
     @Test void isolatedProviderBindsBothProtocolsToLoopbackWithoutLanDiscovery() throws Exception{

@@ -505,10 +505,28 @@ public class ArcNetProvider implements NetProvider{
         // A relay can contain both server and client endpoints in one JVM. The
         // packet direction must follow the endpoint, not the global net mode.
         private final Boolean receivingServer;
+        private final boolean retainWirePackets;
 
         /** Legacy behavior for callers without a fixed endpoint direction. */
-        public PacketSerializer(){ receivingServer = null; }
-        public PacketSerializer(boolean receivingServer){ this.receivingServer = receivingServer; }
+        public PacketSerializer(){ receivingServer = null; retainWirePackets = false; }
+        public PacketSerializer(boolean receivingServer){ this(receivingServer, false); }
+
+        /**
+         * Experimental relay endpoint: retain application frames without resolving
+         * entity references against the wrong world. Framework messages remain local.
+         * This does not implement routing, authentication or transport ordering.
+         */
+        public PacketSerializer(boolean receivingServer, boolean retainWirePackets){
+            this.receivingServer = receivingServer;
+            this.retainWirePackets = retainWirePackets;
+        }
+
+        /** Immutable application wire frame, created only by relay-mode reads. */
+        public static final class WirePacket{
+            private final byte[] bytes;
+            private WirePacket(byte[] bytes){ this.bytes = bytes; }
+            public int size(){ return bytes.length; }
+        }
 
         //for debugging total read/write speeds
         private static final boolean debug = false;
@@ -544,6 +562,26 @@ public class ArcNetProvider implements NetProvider{
                 //read length int, followed by compressed lz4 data
                 Packet packet = Net.newPacket(id);
                 if(!packet.allow(receivingServer == null ? net.server() : receivingServer)) throw new RuntimeException("Invalid packet type for endpoint: " + packet.getClass());
+                if(retainWirePackets){
+                    // The transport already supplies a bounded frame. Check its
+                    // envelope without deserializing data in this world; the
+                    // destination will perform complete decoding and validation.
+                    if(byteBuffer.remaining() < 3) throw new RuntimeException("Truncated relay packet");
+                    int length = byteBuffer.getShort() & 0xffff;
+                    int compression = byteBuffer.get() & 0xff;
+                    int payload = byteBuffer.remaining();
+                    if(length > 32768 || (compression != 0 && compression != 1) ||
+                        (compression == 0 && payload != length) || (compression == 1 && payload == 0)){
+                        throw new RuntimeException("Invalid relay packet envelope");
+                    }
+                    byte[] bytes = new byte[4 + payload];
+                    bytes[0] = id;
+                    bytes[1] = (byte)(length >>> 8);
+                    bytes[2] = (byte)length;
+                    bytes[3] = (byte)compression;
+                    byteBuffer.get(bytes, 4, payload);
+                    return new WirePacket(bytes);
+                }
                 var buffer = decompressBuffer.get();
                 int length = byteBuffer.getShort() & 0xffff;
                 byte compression = byteBuffer.get();
@@ -579,7 +617,12 @@ public class ArcNetProvider implements NetProvider{
             }
 
             //write raw buffer
-            if(o instanceof ByteBuffer raw){
+            if(o instanceof WirePacket wire){
+                if(receivingServer == null) throw new RuntimeException("Relay output requires an explicit endpoint direction");
+                Packet packet = Net.newPacket(wire.bytes[0]);
+                if(!packet.allow(!receivingServer)) throw new RuntimeException("Invalid packet type for relay destination: " + packet.getClass());
+                byteBuffer.put(wire.bytes);
+            }else if(o instanceof ByteBuffer raw){
                 byteBuffer.put(raw);
             }else if(o instanceof FrameworkMessage msg){
                 byteBuffer.put((byte)-2); //code for framework message

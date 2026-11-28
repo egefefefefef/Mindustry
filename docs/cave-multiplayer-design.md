@@ -68,8 +68,12 @@ host, does not forward real players, does not synchronize inventory, and does
 not write paired saves. Do not use its state as authoritative production data.
 The ArcNet packet serializer can be bound to the direction of its actual endpoint,
 so a future surface-side relay client can safely receive client-only packets even
-while the parent JVM is hosting the surface. This is only a transport prerequisite,
-not an implemented relay.
+while the parent JVM is hosting the surface. Its experimental opt-in wire-frame
+mode retains generated packets without resolving their entity references in the
+wrong world, verifies packet direction and envelope bounds, and leaves framework
+messages local to each ArcNet connection. A relay still must manage authenticated
+handoffs, ordering, congestion, TCP/UDP semantics, connection failure, and packet
+queue boundaries. This is only a transport prerequisite, not an implemented relay.
 
 `CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
 snapshot hash, protocol and port, and discards the process on timeout or protocol
