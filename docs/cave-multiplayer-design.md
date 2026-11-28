@@ -82,7 +82,10 @@ between old and new worlds.
 
 `CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
 snapshot hash, protocol and port, and discards the process on timeout or protocol
-failure. Integration tests run the child alongside a separate surface world and
+failure. It can also capture a checksum-verified child snapshot at a game-thread
+boundary while clients are connected. This snapshot is not paired with the surface,
+contains no coordinated inventory or player-transfer transaction, and must not be
+published as a multiplayer save. Integration tests run the child alongside a separate surface world and
 use ArcNet clients to check admission, revocation and replay rejection. A test-only
 external ArcNet listener forwards one real client's frames through `CaveRelayLink`
 to the cave process and forwards the world stream back; another client connects

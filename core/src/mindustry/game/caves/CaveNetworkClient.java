@@ -74,6 +74,24 @@ public final class CaveNetworkClient implements AutoCloseable{
     }
 
     /**
+     * Capture this child's world at a game-thread boundary. This is NOT a
+     * consistent surface/cave checkpoint and must not be published as a paired
+     * save without quiescing both worlds and coordinating inventory and players.
+     */
+    public synchronized byte[] snapshot() throws IOException{
+        return call(() -> {
+            output.writeByte(CaveNetworkProtocol.snapshot); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.snapshot) throw new IOException("Invalid cave snapshot response");
+            int length = input.readInt();
+            if(length < 1 || length > CaveArchive.maxSnapshotBytes) throw new IOException("Invalid cave snapshot size");
+            byte[] expected = new byte[32], data = new byte[length];
+            input.readFully(expected); input.readFully(data);
+            if(!MessageDigest.isEqual(expected, CaveSimulationExchange.digest(data))) throw new IOException("Cave snapshot checksum mismatch");
+            return data;
+        });
+    }
+
+    /**
      * Provision a short-lived bearer ticket for an identity already authenticated
      * by the caller. Never expose the ticket over an unprotected connection.
      */

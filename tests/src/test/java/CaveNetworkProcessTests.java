@@ -124,6 +124,11 @@ class CaveNetworkProcessTests{
                 Thread.sleep(50);
             }while(System.nanoTime() < deadline);
             assertEquals(2, connectedPlayers, "Both authenticated clients must be active in the child world");
+            byte[] liveSnapshot = snapshot(out, in, reads);
+            assertTrue(mindustry.io.SaveIO.getMeta(new DataInputStream(new java.util.zip.InflaterInputStream(
+                new ByteArrayInputStream(liveSnapshot)))).rules.caveInterior);
+            assertEquals(2, players(out, in, reads), "Capturing a cave snapshot must not disconnect players");
+            assertFalse(state.rules.caveInterior, "Capturing the child must not replace the surface world");
             var rejectedClosed = new CountDownLatch(1);
             var unexpectedWorld = new AtomicBoolean();
             rejected = connect(port, token1, "Replay", null, new Rejection(rejectedClosed, unexpectedWorld));
@@ -190,6 +195,9 @@ class CaveNetworkProcessTests{
                 assertTrue(control.status().tick() >= 0);
                 assertEquals(0, control.status().players());
                 assertEquals(0, control.status().weather());
+                byte[] snapshotData = control.snapshot();
+                assertTrue(mindustry.io.SaveIO.getMeta(new DataInputStream(new java.util.zip.InflaterInputStream(
+                    new ByteArrayInputStream(snapshotData)))).rules.caveInterior);
                 String token = control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.sharded.id, "Player", "en", 0xff00ffff, false), 30000);
                 control.revoke("player");
                 var disconnected = new CountDownLatch(1);
@@ -343,6 +351,17 @@ class CaveNetworkProcessTests{
         int players = read(reads, in::readInt);
         assertEquals(0, read(reads, in::readInt), "Cave must not create weather");
         return players;
+    }
+
+    private static byte[] snapshot(DataOutputStream out, DataInputStream in, ExecutorService reads) throws Exception{
+        out.writeByte(CaveNetworkService.snapshot); out.flush();
+        assertEquals(CaveNetworkService.snapshot, read(reads, in::readUnsignedByte));
+        int length = read(reads, in::readInt);
+        assertTrue(length > 0 && length <= mindustry.game.caves.CaveArchive.maxSnapshotBytes);
+        byte[] digest = new byte[32], data = new byte[length];
+        read(reads, () -> { in.readFully(digest); in.readFully(data); return null; });
+        assertArrayEquals(digest, mindustry.game.caves.CaveSimulationExchange.digest(data));
+        return data;
     }
 
     private static String issue(DataOutputStream out, DataInputStream in, ExecutorService reads, String player, String usid) throws Exception{

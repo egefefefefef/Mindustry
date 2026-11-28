@@ -9,6 +9,7 @@ import mindustry.game.Team;
 import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.game.caves.CaveArchive;
 import mindustry.game.caves.CaveNetworkProtocol;
+import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveSimulationExchange;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -32,7 +33,7 @@ import static mindustry.Vars.*;
 public final class CaveNetworkService{
     public static final int magic = CaveNetworkProtocol.magic, version = CaveNetworkProtocol.version;
     public static final int status = CaveNetworkProtocol.status, issue = CaveNetworkProtocol.issue;
-    public static final int revoke = CaveNetworkProtocol.revoke, quit = CaveNetworkProtocol.quit;
+    public static final int revoke = CaveNetworkProtocol.revoke, quit = CaveNetworkProtocol.quit, snapshot = CaveNetworkProtocol.snapshot;
     private static final long requestTimeout = 10;
 
     private CaveNetworkService(){}
@@ -108,6 +109,15 @@ public final class CaveNetworkService{
                     double[] snapshot = onMain(() -> new double[]{state.tick, mindustry.gen.Groups.player.size(), mindustry.gen.Groups.weather.size()});
                     out.writeByte(status); out.writeDouble(snapshot[0]);
                     out.writeInt((int)snapshot[1]); out.writeInt((int)snapshot[2]); out.flush();
+                }else if(command == snapshot){
+                    // This captures the child at a single game-thread boundary.
+                    // It is NOT a consistent paired save with the surface.
+                    byte[] data = onMain(() -> {
+                        asyncCore.awaitWorldTasks();
+                        return CaveSaveStore.instance.captureWorld();
+                    });
+                    out.writeByte(snapshot); out.writeInt(data.length);
+                    out.write(CaveSimulationExchange.digest(data)); out.write(data); out.flush();
                 }else if(command == issue){
                     String player = in.readUTF(), usid = in.readUTF();
                     int team = in.readInt();
