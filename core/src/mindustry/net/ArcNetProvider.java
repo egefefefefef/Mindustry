@@ -42,8 +42,21 @@ public class ArcNetProvider implements NetProvider{
 
     private volatile int playerLimitCache, packetSpamLimit;
     private Ratekeeper clientUdpErrorRate = new Ratekeeper();
+    private final boolean loopbackOnly;
 
+    /** Normal player-hosted and dedicated servers retain the standard public bind. */
     public ArcNetProvider(){
+        this(false);
+    }
+
+    /**
+     * Restrict the server listener and discovery to the local machine. This is
+     * infrastructure for an isolated second world, not authentication: other
+     * local processes can still connect. Never expose this as a player-facing
+     * cave server until an authenticated router and transaction protocol exist.
+     */
+    public ArcNetProvider(boolean loopbackOnly){
+        this.loopbackOnly = loopbackOnly;
         ArcNet.errorHandler = e -> {
             if(Log.level == LogLevel.debug){
                 var finalCause = Strings.getFinalCause(e);
@@ -111,7 +124,8 @@ public class ArcNetProvider implements NetProvider{
 
         //include extra 16kb headroom for when the write buffer is full
         server = new Server(clientReadBufferSize + 16_000, 16384, new PacketSerializer());
-        server.setMulticast(multicastGroup, multicastPort);
+        // A private worker must not advertise itself on the LAN.
+        if(!loopbackOnly) server.setMulticast(multicastGroup, multicastPort);
         server.setDiscoveryHandler((address, handler) -> {
             ByteBuffer buffer = NetworkIO.writeServerData();
             int length = buffer.position();
@@ -379,7 +393,15 @@ public class ArcNetProvider implements NetProvider{
     @Override
     public void hostServer(int port) throws IOException{
         connections.clear();
-        server.bind(port, port);
+        if(loopbackOnly){
+            // Using the same explicit IPv4 loopback address for TCP and UDP
+            // avoids accidentally binding either channel to all interfaces.
+            if(port < 1 || port > 65535) throw new IOException("Loopback server requires a nonzero port");
+            var address = new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port);
+            server.bind(address, address);
+        }else{
+            server.bind(port, port);
+        }
 
         serverThread = new Thread(() -> {
             try{

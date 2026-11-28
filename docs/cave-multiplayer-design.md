@@ -35,6 +35,15 @@ This registry does not authenticate identities, move or freeze entities, persist
 state, communicate with clients or guarantee crash recovery. It must not be used
 as a security token or be mistaken for an atomic multi-process transaction.
 
+The production Arc network provider now supports an **opt-in loopback-only**
+listener (`new ArcNetProvider(true)`). It binds both TCP and UDP to 127.0.0.1
+and disables LAN multicast discovery; normal servers retain their existing bind
+and discovery. This is not yet used to launch a second world or route players.
+Loopback is not authentication: another local process can still connect, so an
+internal cave service must authenticate requests and reject unauthorized game
+connections before this transport can be enabled. Tests check the actual bound
+socket addresses and normal discovery configuration.
+
 `CaveNetworkCheckpoint` is a separate, disconnected prototype for storing a
 surface snapshot, a cave snapshot and player world/team locations in a single
 bounded, SHA-256-checked file. A flushed temporary file is atomically renamed

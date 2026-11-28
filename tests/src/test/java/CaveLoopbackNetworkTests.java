@@ -1,0 +1,80 @@
+import arc.net.Server;
+import mindustry.net.ArcNetProvider;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Field;
+import java.net.*;
+import java.nio.channels.DatagramChannel;
+import java.nio.channels.ServerSocketChannel;
+import java.util.concurrent.TimeUnit;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A transport prerequisite only: this does not start a cave world, authenticate
+ * players, route packets, or enable cave gameplay in multiplayer.
+ */
+class CaveLoopbackNetworkTests{
+    @BeforeAll static void init(){ ApplicationTests.launchApplication(); }
+
+    private static Object field(Object target, String name) throws Exception{
+        Field f = target.getClass().getDeclaredField(name);
+        f.setAccessible(true);
+        return f.get(target);
+    }
+
+    @Test void isolatedProviderBindsBothProtocolsToLoopbackWithoutLanDiscovery() throws Exception{
+        var provider = new ArcNetProvider(true);
+        var server = (Server)field(provider, "server");
+        // Port zero would give TCP and UDP different ports, so the isolated
+        // provider requires an explicit shared port instead.
+        assertThrows(java.io.IOException.class, () -> provider.hostServer(0));
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        int port;
+        try(var tcp = new ServerSocket(0, 1, loopback)){
+            port = tcp.getLocalPort();
+            // Reserve both protocols while selecting an otherwise unused port.
+            try(var udp = new DatagramSocket(new InetSocketAddress(loopback, port))){
+                assertEquals(port, udp.getLocalPort());
+            }
+        }
+        try{
+            provider.hostServer(port);
+            var tcpChannel = (ServerSocketChannel)field(server, "serverChannel");
+            var udpChannel = (DatagramChannel)field(field(server, "udp"), "datagramChannel");
+            var tcpAddress = (InetSocketAddress)tcpChannel.getLocalAddress();
+            var udpAddress = (InetSocketAddress)udpChannel.getLocalAddress();
+            assertEquals(loopback, tcpAddress.getAddress());
+            assertEquals(loopback, udpAddress.getAddress());
+            assertEquals(port, tcpAddress.getPort());
+            assertEquals(port, udpAddress.getPort());
+            Field multicast = Server.class.getDeclaredField("multicastGroup");
+            multicast.setAccessible(true);
+            assertNull(multicast.get(server), "Private listeners must not advertise over LAN multicast");
+            try(Socket socket = new Socket()){
+                socket.connect(tcpAddress, 2000);
+                assertTrue(socket.isConnected());
+            }
+        }finally{
+            server.stop();
+            Thread thread = (Thread)field(provider, "serverThread");
+            if(thread != null){
+                thread.join(TimeUnit.SECONDS.toMillis(5));
+                assertFalse(thread.isAlive(), "Network thread must stop");
+            }
+        }
+    }
+
+    @Test void normalProviderStillConfiguresMulticast() throws Exception{
+        var provider = new ArcNetProvider();
+        var server = (Server)field(provider, "server");
+        try{
+            Field multicast = Server.class.getDeclaredField("multicastGroup");
+            multicast.setAccessible(true);
+            assertNotNull(multicast.get(server), "Normal server discovery must remain unchanged");
+        }finally{
+            server.stop();
+        }
+    }
+}
