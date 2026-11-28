@@ -65,6 +65,11 @@ control protocol over inherited process pipes. Its control channel stops the
 child when the parent closes the pipe. It is not launched by either gameplay
 host, does not forward real players, does not synchronize inventory, and does
 not write paired saves. Do not use its state as authoritative production data.
+The ArcNet packet serializer can be bound to the direction of its actual endpoint,
+so a future surface-side relay client can safely receive client-only packets even
+while the parent JVM is hosting the surface. This is only a transport prerequisite,
+not an implemented relay.
+
 `CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
 snapshot hash, protocol and port, and discards the process on timeout or protocol
 failure. Integration tests run the child alongside a separate surface world and

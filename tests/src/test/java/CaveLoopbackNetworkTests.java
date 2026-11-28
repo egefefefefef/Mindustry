@@ -1,5 +1,7 @@
 import arc.net.Server;
 import mindustry.net.ArcNetProvider;
+import mindustry.net.Packets.StreamBegin;
+import java.nio.ByteBuffer;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -22,6 +24,21 @@ class CaveLoopbackNetworkTests{
         Field f = target.getClass().getDeclaredField(name);
         f.setAccessible(true);
         return f.get(target);
+    }
+
+    @Test void packetDirectionFollowsEndpointEvenWhenParentIsServer(){
+        var client = new ArcNetProvider.PacketSerializer(false);
+        var server = new ArcNetProvider.PacketSerializer(true);
+        var source = new StreamBegin();
+        source.id = 42; source.total = 100; source.type = 2;
+        ByteBuffer wire = ByteBuffer.allocate(1024);
+        server.write(wire, source);
+        wire.flip();
+        var received = assertInstanceOf(StreamBegin.class, client.read(wire.duplicate()));
+        assertEquals(source.id, received.id);
+        assertEquals(source.total, received.total);
+        assertThrows(RuntimeException.class, () -> server.read(wire.duplicate()),
+            "Server endpoint must reject client-only packets");
     }
 
     @Test void isolatedProviderBindsBothProtocolsToLoopbackWithoutLanDiscovery() throws Exception{

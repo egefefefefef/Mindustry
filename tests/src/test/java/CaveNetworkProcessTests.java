@@ -177,7 +177,7 @@ class CaveNetworkProcessTests{
     private record Rejection(CountDownLatch disconnected, AtomicBoolean worldReceived){}
 
     private static Client connect(int port, String token, String name, CountDownLatch worldReady, Rejection rejection) throws Exception{
-        var client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer());
+        var client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
         client.addListener(new NetListener(){
             @Override public void received(Connection con, Object object){
                 if(object instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream){

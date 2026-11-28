@@ -74,7 +74,7 @@ public class ArcNetProvider implements NetProvider{
             packetSpamLimit = Config.packetSpamLimit.num();
         });
 
-        client = new Client(16384, clientReadBufferSize, new PacketSerializer()){
+        client = new Client(16384, clientReadBufferSize, new PacketSerializer(false)){
             @Override
             public void handleNetException(ArcNetException e){
                 //allow occasional UDP network errors
@@ -123,7 +123,7 @@ public class ArcNetProvider implements NetProvider{
         });
 
         //include extra 16kb headroom for when the write buffer is full
-        server = new Server(clientReadBufferSize + 16_000, 16384, new PacketSerializer());
+        server = new Server(clientReadBufferSize + 16_000, 16384, new PacketSerializer(true));
         // A private worker must not advertise itself on the LAN.
         if(!loopbackOnly) server.setMulticast(multicastGroup, multicastPort);
         server.setDiscoveryHandler((address, handler) -> {
@@ -502,6 +502,14 @@ public class ArcNetProvider implements NetProvider{
     }
 
     public static class PacketSerializer implements NetSerializer{
+        // A relay can contain both server and client endpoints in one JVM. The
+        // packet direction must follow the endpoint, not the global net mode.
+        private final Boolean receivingServer;
+
+        /** Legacy behavior for callers without a fixed endpoint direction. */
+        public PacketSerializer(){ receivingServer = null; }
+        public PacketSerializer(boolean receivingServer){ this.receivingServer = receivingServer; }
+
         //for debugging total read/write speeds
         private static final boolean debug = false;
 
@@ -535,7 +543,7 @@ public class ArcNetProvider implements NetProvider{
             }else{
                 //read length int, followed by compressed lz4 data
                 Packet packet = Net.newPacket(id);
-                if(!packet.allow(net.server())) throw new RuntimeException("Invalid packet type for endpoint: " + packet.getClass());
+                if(!packet.allow(receivingServer == null ? net.server() : receivingServer)) throw new RuntimeException("Invalid packet type for endpoint: " + packet.getClass());
                 var buffer = decompressBuffer.get();
                 int length = byteBuffer.getShort() & 0xffff;
                 byte compression = byteBuffer.get();
