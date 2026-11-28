@@ -11,6 +11,7 @@ import mindustry.game.Team;
 import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveWorldTransfer;
 import mindustry.game.caves.CaveNetworkClient;
+import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.gen.ConnectConfirmCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -153,7 +154,7 @@ class CaveNetworkProcessTests{
             try(var control = CaveNetworkClient.launch(command, log, snapshot, port, 30000)){
                 assertTrue(control.status().tick() >= 0);
                 assertEquals(0, control.status().players());
-                String token = control.issue("player", "session", Team.sharded.id, 30000);
+                String token = control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.sharded.id, "Player", "en", 0xff00ffff, false), 30000);
                 control.revoke("player");
                 var disconnected = new CountDownLatch(1);
                 var unexpectedWorld = new AtomicBoolean();
@@ -162,7 +163,7 @@ class CaveNetworkProcessTests{
                 assertFalse(unexpectedWorld.get());
                 // A request for a team without a cave core must fail closed and
                 // invalidate the entire child process and control session.
-                assertThrows(IOException.class, () -> control.issue("player", "session", Team.crux.id, 30000));
+                assertThrows(IOException.class, () -> control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.crux.id, "Player", "en", 0xff00ffff, false), 30000));
                 assertThrows(IOException.class, control::status);
             }
         }catch(Throwable failure){
@@ -224,7 +225,8 @@ class CaveNetworkProcessTests{
 
     private static String issue(DataOutputStream out, DataInputStream in, ExecutorService reads, String player, String usid) throws Exception{
         out.writeByte(CaveNetworkService.issue); out.writeUTF(player); out.writeUTF(usid);
-        out.writeInt(Team.sharded.id); out.writeLong(30000); out.flush();
+        out.writeInt(Team.sharded.id); out.writeUTF(player); out.writeUTF("en");
+        out.writeInt(0xff00ffff); out.writeBoolean(false); out.writeLong(30000); out.flush();
         assertEquals(CaveNetworkService.issue, read(reads, in::readUnsignedByte));
         return read(reads, in::readUTF);
     }

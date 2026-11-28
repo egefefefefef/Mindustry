@@ -13,8 +13,8 @@ import java.util.function.LongSupplier;
  * Short-lived, single-use bearer tickets for a future isolated cave server.
  *
  * NetServer can optionally enforce these tickets on an isolated loopback cave
- * listener, but no process IPC, router, or gameplay uses this gate yet. A trusted
- * parent must issue a ticket only after authenticating the original connection,
+ * listener. The experimental IPC can issue them, but gameplay and routing are not
+ * integrated. A trusted parent must issue a ticket only after authenticating the original connection,
  * transfer it to the child over a protected channel, and revoke it on disconnect.
  * TLS or an equivalent protected route is still required if a ticket can traverse
  * a network visible to other machines. Loopback alone is not authentication.
@@ -29,7 +29,12 @@ public final class CaveAdmissionTickets implements AutoCloseable{
     private boolean closed;
 
     /** Restored identity is provided only by a successful authenticated handoff. */
-    public record Identity(String playerId, String usid, int team){
+    public record Identity(String playerId, String usid, int team, String name, String locale, int color, boolean mobile){
+        public Identity{
+            if(!valid(playerId) || !valid(usid) || team < 0 || team > 255 || !valid(name) || !valid(locale)){
+                throw new IllegalArgumentException("Invalid cave admission identity");
+            }
+        }
         @Override public String toString(){ return "Identity[redacted]"; }
     }
 
@@ -57,16 +62,16 @@ public final class CaveAdmissionTickets implements AutoCloseable{
      * keep the returned value private and never log it. An existing player may
      * have at most one pending ticket: issuing another revokes the previous one.
      */
-    public synchronized String issue(String playerId, String usid, int team, long lifetimeMillis){
+    public synchronized String issue(Identity identity, long lifetimeMillis){
         if(closed) throw new IllegalStateException("Admission service is closed");
-        if(!valid(playerId) || !valid(usid) || team < 0 || team > 255 || lifetimeMillis < 1 || lifetimeMillis > 120_000){
+        if(identity == null || lifetimeMillis < 1 || lifetimeMillis > 120_000){
             throw new IllegalArgumentException("Invalid admission identity or lifetime");
         }
         long now = clock.getAsLong(), lifetime = lifetimeMillis * 1_000_000L;
         if(lifetime > maxLifetimeNanos) throw new IllegalArgumentException("Ticket lifetime too long");
         removeExpired(now);
         // Replacing this player's ticket must not evict another player's ticket.
-        revoke(playerId);
+        revoke(identity.playerId());
         if(pending.size() >= maxTickets) throw new IllegalStateException("Too many pending cave admissions");
         byte[] bytes = new byte[tokenBytes];
         String encoded, key;
@@ -75,7 +80,7 @@ public final class CaveAdmissionTickets implements AutoCloseable{
             encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
             key = key(bytes);
         }while(pending.containsKey(key));
-        pending.put(key, new Entry(new Identity(playerId, usid, team), now, lifetime));
+        pending.put(key, new Entry(identity, now, lifetime));
         return encoded;
     }
 

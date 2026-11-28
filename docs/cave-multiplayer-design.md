@@ -53,9 +53,10 @@ not prove real network routing or crash-safe transfer. This gate is not enabled
 in the game and **is not an authentication system by itself**: the real parent
 must authenticate the original connection, privately provide a ticket to the
 child, revoke on disconnect, and safely route the admitted connection. The
-current ticket covers identity and team, not every player attribute; the future
-router must prevent name or appearance spoofing too. Restart invalidates all
-outstanding tickets. Bearer tokens require protection in transit. Do not enable
+ticket contains the trusted ID, session, team, name, locale, color and mobile
+flag; the cave server restores these fields rather than trusting the connecting
+packet. Other mutable player state and permissions still need a secure handoff.
+Restart invalidates all outstanding tickets. Bearer tokens require protection in transit. Do not enable
 the private listener until the complete integration is tested.
 
 `CaveNetworkService` is an isolated, disposable headless cave server for

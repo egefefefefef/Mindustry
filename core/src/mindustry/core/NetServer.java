@@ -185,6 +185,10 @@ public class NetServer implements ApplicationListener{
                 }
                 packet.uuid = caveIdentity.playerId();
                 packet.usid = caveIdentity.usid();
+                packet.name = caveIdentity.name();
+                packet.locale = caveIdentity.locale();
+                packet.color = caveIdentity.color();
+                packet.mobile = caveIdentity.mobile();
                 if(Groups.player.contains(p -> p.uuid().equals(packet.uuid))){
                     con.kick(KickReason.idInUse);
                     return;

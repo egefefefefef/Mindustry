@@ -61,7 +61,7 @@ class CaveAdmissionServerTests{
             assertNull(rejected.player);
             assertEquals(0, rejected.worlds);
 
-            String token = tickets.issue("trusted-player", "trusted-session", Team.sharded.id, 5000);
+            String token = tickets.issue(new CaveAdmissionTickets.Identity("trusted-player", "trusted-session", Team.sharded.id, "Trusted Name", "ru", 0x123456ff, true), 5000);
             var accepted = new Connection();
             net.handleServerReceived(accepted, packet(token));
             assertFalse(accepted.kicked);
@@ -69,6 +69,10 @@ class CaveAdmissionServerTests{
             assertEquals("trusted-player", accepted.uuid);
             assertEquals("trusted-session", accepted.usid);
             assertEquals(Team.sharded, accepted.player.team());
+            assertEquals("Trusted Name", accepted.player.name);
+            assertEquals("ru", accepted.player.locale);
+            assertEquals(0x123456ff, accepted.player.color.rgba());
+            assertTrue(accepted.mobile);
             assertEquals(1, accepted.worlds);
 
             var replay = new Connection();

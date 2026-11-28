@@ -75,13 +75,15 @@ public final class CaveNetworkClient implements AutoCloseable{
      * Provision a short-lived bearer ticket for an identity already authenticated
      * by the caller. Never expose the ticket over an unprotected connection.
      */
-    public synchronized String issue(String playerId, String usid, int team, long lifetimeMillis) throws IOException{
-        if(!valid(playerId) || !valid(usid) || team < 0 || team > 255 || lifetimeMillis < 1 || lifetimeMillis > 120_000){
+    public synchronized String issue(CaveAdmissionTickets.Identity identity, long lifetimeMillis) throws IOException{
+        if(identity == null || lifetimeMillis < 1 || lifetimeMillis > 120_000){
             throw new IllegalArgumentException("Invalid cave admission request");
         }
         return call(() -> {
             output.writeByte(CaveNetworkProtocol.issue);
-            output.writeUTF(playerId); output.writeUTF(usid); output.writeInt(team); output.writeLong(lifetimeMillis); output.flush();
+            output.writeUTF(identity.playerId()); output.writeUTF(identity.usid()); output.writeInt(identity.team());
+            output.writeUTF(identity.name()); output.writeUTF(identity.locale());
+            output.writeInt(identity.color()); output.writeBoolean(identity.mobile()); output.writeLong(lifetimeMillis); output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.issue) throw new IOException("Invalid cave admission response");
             String token = input.readUTF();
             try{

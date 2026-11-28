@@ -109,12 +109,16 @@ public final class CaveNetworkService{
                     out.writeByte(status); out.writeDouble(snapshot[0]); out.writeInt((int)snapshot[1]); out.flush();
                 }else if(command == issue){
                     String player = in.readUTF(), usid = in.readUTF();
-                    int team = in.readInt(); long lifetime = in.readLong();
+                    int team = in.readInt();
+                    String name = in.readUTF(), locale = in.readUTF();
+                    int color = in.readInt(); boolean mobile = in.readBoolean();
+                    long lifetime = in.readLong();
+                    var identity = new CaveAdmissionTickets.Identity(player, usid, team, name, locale, color, mobile);
                     String token = onMain(() -> {
-                        if(team < 0 || team > 255 || Team.get(team).core() == null || Team.get(team).core().block != CaveContent.caveCore){
+                        if(Team.get(team).core() == null || Team.get(team).core().block != CaveContent.caveCore){
                             throw new IllegalArgumentException("Requested team has no cave core");
                         }
-                        return tickets.issue(player, usid, team, lifetime);
+                        return tickets.issue(identity, lifetime);
                     });
                     out.writeByte(issue); out.writeUTF(token); out.flush();
                 }else if(command == revoke){
