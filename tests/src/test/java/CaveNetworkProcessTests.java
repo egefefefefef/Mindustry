@@ -24,6 +24,7 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.*;
 import java.net.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.Base64;
 import java.util.List;
@@ -89,7 +90,7 @@ class CaveNetworkProcessTests{
             String token2 = issue(out, in, reads, "player-two", "session-two");
             var firstReady = new CountDownLatch(1);
             var secondReady = new CountDownLatch(1);
-            first = connect(port, token1, "One", firstReady, null);
+            first = connectThroughWireFrames(port, token1, firstReady);
             assertTrue(firstReady.await(20, TimeUnit.SECONDS), "First client should receive cave world");
             first.sendTCP(new ConnectConfirmCallPacket());
             second = connect(port, token2, "Two", secondReady, null);
@@ -176,6 +177,39 @@ class CaveNetworkProcessTests{
     }
 
     private record Rejection(CountDownLatch disconnected, AtomicBoolean worldReceived){}
+
+    /** Simulate the isolated leg of a relay, while preserving actual socket frames. */
+    private static Client connectThroughWireFrames(int port, String token, CountDownLatch worldReady) throws Exception{
+        var client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false, true));
+        var downstream = new ArcNetProvider.PacketSerializer(true);
+        var externalClientDecoder = new ArcNetProvider.PacketSerializer(false);
+        client.addListener(new NetListener(){
+            @Override public void received(Connection con, Object object){
+                if(!(object instanceof ArcNetProvider.PacketSerializer.WirePacket wire)) return;
+                ByteBuffer forwarded = ByteBuffer.allocate(wire.size());
+                downstream.write(forwarded, wire);
+                forwarded.flip();
+                Object decoded = externalClientDecoder.read(forwarded);
+                if(decoded instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) worldReady.countDown();
+            }
+        });
+        client.start();
+        try{
+            client.connect(10000, "127.0.0.1", port, port);
+            var packet = new ConnectPacket();
+            packet.name = "Untrusted Name";
+            packet.locale = "en";
+            packet.versionType = Version.type;
+            packet.mods = new Seq<>();
+            packet.usid = token;
+            packet.uuid = Base64.getEncoder().encodeToString(new byte[8]);
+            client.sendTCP(packet);
+            return client;
+        }catch(Exception failure){
+            client.stop();
+            throw failure;
+        }
+    }
 
     private static Client connect(int port, String token, String name, CountDownLatch worldReady, Rejection rejection) throws Exception{
         var client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));

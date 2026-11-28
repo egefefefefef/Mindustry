@@ -78,8 +78,10 @@ queue boundaries. This is only a transport prerequisite, not an implemented rela
 `CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
 snapshot hash, protocol and port, and discards the process on timeout or protocol
 failure. Integration tests run the child alongside a separate surface world and
-use ArcNet clients to check admission, revocation and replay rejection; they do
-not perform playable multiplayer transfer or graphical client tests.
+use ArcNet clients to check admission, revocation and replay rejection. One
+client reads live cave-server frames through relay mode and decodes them on a
+simulated downstream endpoint. These tests do not perform playable multiplayer
+transfer, an actual external-client relay, or graphical client tests.
 
 `CaveNetworkCheckpoint` is a separate, disconnected prototype for storing a
 surface snapshot, a cave snapshot and player world/team locations in a single
