@@ -8,6 +8,7 @@ import mindustry.core.GameState.State;
 import mindustry.game.Team;
 import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.game.caves.CaveArchive;
+import mindustry.game.caves.CaveNetworkProtocol;
 import mindustry.game.caves.CaveSimulationExchange;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -29,8 +30,9 @@ import static mindustry.Vars.*;
  * real multiplayer games and do not expose the loopback listener externally.
  */
 public final class CaveNetworkService{
-    public static final int magic = 0x434e5331, version = 1;
-    public static final int status = 1, issue = 2, revoke = 3, quit = 4;
+    public static final int magic = CaveNetworkProtocol.magic, version = CaveNetworkProtocol.version;
+    public static final int status = CaveNetworkProtocol.status, issue = CaveNetworkProtocol.issue;
+    public static final int revoke = CaveNetworkProtocol.revoke, quit = CaveNetworkProtocol.quit;
     private static final long requestTimeout = 10;
 
     private CaveNetworkService(){}

@@ -1,0 +1,160 @@
+package mindustry.game.caves;
+
+import java.io.*;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.Base64;
+import java.util.List;
+import java.util.concurrent.*;
+
+/**
+ * Bounded process-pipe client for the isolated cave server. Not connected to
+ * gameplay: it does not authenticate callers, route players, coordinate
+ * inventory, commit paired saves, or recover state after a child failure.
+ */
+public final class CaveNetworkClient implements AutoCloseable{
+    private final Process process;
+    private final DataInputStream input;
+    private final DataOutputStream output;
+    private final ExecutorService executor;
+    private final long timeoutMillis;
+    private volatile boolean closed;
+    private volatile Future<?> inFlight;
+
+    private CaveNetworkClient(Process process, long timeoutMillis){
+        this.process = process;
+        this.timeoutMillis = timeoutMillis;
+        input = new DataInputStream(new BufferedInputStream(process.getInputStream()));
+        output = new DataOutputStream(new BufferedOutputStream(process.getOutputStream()));
+        executor = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "Cave network control");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    /** Launch a trusted child command, checking its protocol, port and snapshot hash. */
+    public static CaveNetworkClient launch(List<String> command, Path stderrLog, Path snapshot, int port, long timeoutMillis) throws IOException{
+        if(command == null || command.isEmpty() || stderrLog == null || snapshot == null ||
+            port < 1 || port > 65535 || timeoutMillis < 1){
+            throw new IllegalArgumentException("Invalid cave network process parameters");
+        }
+        byte[] expected = CaveSimulationExchange.digest(snapshot);
+        Process process = new ProcessBuilder(command).redirectError(stderrLog.toFile()).start();
+        var client = new CaveNetworkClient(process, timeoutMillis);
+        try{
+            client.call(() -> {
+                if(client.input.readInt() != CaveNetworkProtocol.magic || client.input.readInt() != CaveNetworkProtocol.version ||
+                    client.input.readInt() != port) throw new IOException("Cave server protocol or port mismatch");
+                byte[] actual = new byte[32];
+                client.input.readFully(actual);
+                if(!MessageDigest.isEqual(expected, actual)) throw new IOException("Cave server snapshot mismatch");
+                return null;
+            });
+            return client;
+        }catch(IOException | RuntimeException failure){
+            client.abort();
+            throw failure;
+        }
+    }
+
+    public record Status(double tick, int players){}
+
+    /** Return a point-in-time status from the child game thread. */
+    public synchronized Status status() throws IOException{
+        return call(() -> {
+            output.writeByte(CaveNetworkProtocol.status); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.status) throw new IOException("Invalid cave status response");
+            double tick = input.readDouble(); int players = input.readInt();
+            if(!Double.isFinite(tick) || tick < 0 || players < 0 || players > 100_000) throw new IOException("Invalid cave status");
+            return new Status(tick, players);
+        });
+    }
+
+    /**
+     * Provision a short-lived bearer ticket for an identity already authenticated
+     * by the caller. Never expose the ticket over an unprotected connection.
+     */
+    public synchronized String issue(String playerId, String usid, int team, long lifetimeMillis) throws IOException{
+        if(!valid(playerId) || !valid(usid) || team < 0 || team > 255 || lifetimeMillis < 1 || lifetimeMillis > 120_000){
+            throw new IllegalArgumentException("Invalid cave admission request");
+        }
+        return call(() -> {
+            output.writeByte(CaveNetworkProtocol.issue);
+            output.writeUTF(playerId); output.writeUTF(usid); output.writeInt(team); output.writeLong(lifetimeMillis); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.issue) throw new IOException("Invalid cave admission response");
+            String token = input.readUTF();
+            try{
+                byte[] bytes = Base64.getUrlDecoder().decode(token);
+                if(bytes.length != 32 || !Base64.getUrlEncoder().withoutPadding().encodeToString(bytes).equals(token)){
+                    throw new IOException("Invalid cave admission token");
+                }
+            }catch(IllegalArgumentException malformed){
+                throw new IOException("Invalid cave admission token", malformed);
+            }
+            return token;
+        });
+    }
+
+    public synchronized void revoke(String playerId) throws IOException{
+        if(!valid(playerId)) throw new IllegalArgumentException("Invalid cave player identity");
+        call(() -> {
+            output.writeByte(CaveNetworkProtocol.revoke); output.writeUTF(playerId); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.revoke) throw new IOException("Invalid cave revocation response");
+            return null;
+        });
+    }
+
+    private static boolean valid(String value){ return value != null && !value.isEmpty() && value.length() <= 128; }
+
+    private <T> T call(Callable<T> action) throws IOException{
+        if(closed || !process.isAlive()){
+            abort();
+            throw new IOException("Cave server is not running");
+        }
+        Future<T> future;
+        try{ future = executor.submit(action); }
+        catch(RejectedExecutionException rejected){ abort(); throw new IOException("Cave server has been discarded", rejected); }
+        inFlight = future;
+        if(closed) future.cancel(true);
+        try{
+            return future.get(timeoutMillis, TimeUnit.MILLISECONDS);
+        }catch(InterruptedException interrupted){
+            Thread.currentThread().interrupt(); future.cancel(true); abort();
+            throw new IOException("Interrupted while waiting for cave server", interrupted);
+        }catch(TimeoutException timeout){
+            future.cancel(true); abort(); throw new IOException("Cave server timed out; session discarded", timeout);
+        }catch(ExecutionException failure){
+            abort(); throw new IOException("Cave server failed; session discarded", failure.getCause());
+        }catch(CancellationException cancelled){
+            abort(); throw new IOException("Cave server request was cancelled", cancelled);
+        }finally{
+            if(inFlight == future) inFlight = null;
+        }
+    }
+
+    private void abort(){
+        closed = true;
+        Future<?> pending = inFlight;
+        if(pending != null) pending.cancel(true);
+        // A blocked pipe reader may hold a stream monitor; destroy the process
+        // instead of closing buffered streams synchronously on the caller.
+        process.destroyForcibly();
+        executor.shutdownNow();
+    }
+
+    @Override public synchronized void close(){
+        if(closed) return;
+        try{
+            call(() -> {
+                output.writeByte(CaveNetworkProtocol.quit); output.flush();
+                if(input.readUnsignedByte() != CaveNetworkProtocol.quit) throw new IOException("Invalid cave shutdown response");
+                return null;
+            });
+        }catch(IOException ignored){
+            // No player or world state is committed by this prototype.
+        }finally{
+            abort();
+        }
+    }
+}

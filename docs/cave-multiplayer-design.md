@@ -65,9 +65,11 @@ control protocol over inherited process pipes. Its control channel stops the
 child when the parent closes the pipe. It is not launched by either gameplay
 host, does not forward real players, does not synchronize inventory, and does
 not write paired saves. Do not use its state as authoritative production data.
-An integration test runs the child alongside a separate surface world and uses
-ArcNet clients to check admission and replay rejection; it is not a playable
-multiplayer transfer or graphical client test.
+`CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
+snapshot hash, protocol and port, and discards the process on timeout or protocol
+failure. Integration tests run the child alongside a separate surface world and
+use ArcNet clients to check admission, revocation and replay rejection; they do
+not perform playable multiplayer transfer or graphical client tests.
 
 `CaveNetworkCheckpoint` is a separate, disconnected prototype for storing a
 surface snapshot, a cave snapshot and player world/team locations in a single

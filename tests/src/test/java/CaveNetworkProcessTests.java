@@ -10,6 +10,7 @@ import mindustry.core.Version;
 import mindustry.game.Team;
 import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveWorldTransfer;
+import mindustry.game.caves.CaveNetworkClient;
 import mindustry.gen.ConnectConfirmCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -24,6 +25,7 @@ import java.io.*;
 import java.net.*;
 import java.nio.file.*;
 import java.util.Base64;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -92,6 +94,14 @@ class CaveNetworkProcessTests{
             second = connect(port, token2, "Two", secondReady, null);
             assertTrue(secondReady.await(20, TimeUnit.SECONDS), "Second client should receive cave world");
             second.sendTCP(new ConnectConfirmCallPacket());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            int connectedPlayers;
+            do{
+                connectedPlayers = players(out, in, reads);
+                if(connectedPlayers == 2) break;
+                Thread.sleep(50);
+            }while(System.nanoTime() < deadline);
+            assertEquals(2, connectedPlayers, "Both authenticated clients must be active in the child world");
             var rejectedClosed = new CountDownLatch(1);
             var unexpectedWorld = new AtomicBoolean();
             rejected = connect(port, token1, "Replay", null, new Rejection(rejectedClosed, unexpectedWorld));
@@ -112,6 +122,54 @@ class CaveNetworkProcessTests{
             if(rejected != null) rejected.stop();
             if(child != null && child.isAlive()) child.destroyForcibly();
             reads.shutdownNow();
+            Core.settings.put("experimental-caves", previous);
+        }
+    }
+
+    @Test void parentControlClientChecksIdentityAndDiscardsFailedSession() throws Exception{
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        Path log = directory.resolve("client-child.log");
+        Client replay = null;
+        try{
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            Core.settings.put("experimental-caves", true);
+            CaveWorldTransfer.createCave(54321);
+            Path snapshot = directory.resolve("client-cave.msav");
+            Files.write(snapshot, CaveSaveStore.instance.captureWorld());
+            CaveWorldTransfer.travel();
+            InetAddress localhost = InetAddress.getByName("127.0.0.1");
+            int port;
+            try(var tcp = new ServerSocket(0, 1, localhost)){
+                port = tcp.getLocalPort();
+                try(var udp = new DatagramSocket(new InetSocketAddress(localhost, port))){ assertEquals(port, udp.getLocalPort()); }
+            }
+            String classpath = System.getProperty("cave.worker.test.classpath");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                snapshot.toString(), directory.resolve("client-data").toString(), String.valueOf(port));
+            try(var control = CaveNetworkClient.launch(command, log, snapshot, port, 30000)){
+                assertTrue(control.status().tick() >= 0);
+                assertEquals(0, control.status().players());
+                String token = control.issue("player", "session", Team.sharded.id, 30000);
+                control.revoke("player");
+                var disconnected = new CountDownLatch(1);
+                var unexpectedWorld = new AtomicBoolean();
+                replay = connect(port, token, "Revoked", null, new Rejection(disconnected, unexpectedWorld));
+                assertTrue(disconnected.await(20, TimeUnit.SECONDS));
+                assertFalse(unexpectedWorld.get());
+                // A request for a team without a cave core must fail closed and
+                // invalidate the entire child process and control session.
+                assertThrows(IOException.class, () -> control.issue("player", "session", Team.crux.id, 30000));
+                assertThrows(IOException.class, control::status);
+            }
+        }catch(Throwable failure){
+            String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
+            throw new IllegalStateException("Cave control client test failed. Child log: " + childLog, failure);
+        }finally{
+            if(replay != null) replay.stop();
             Core.settings.put("experimental-caves", previous);
         }
     }
@@ -155,6 +213,13 @@ class CaveNetworkProcessTests{
         double tick = read(reads, in::readDouble);
         read(reads, in::readInt); // connected player count
         return tick;
+    }
+
+    private static int players(DataOutputStream out, DataInputStream in, ExecutorService reads) throws Exception{
+        out.writeByte(CaveNetworkService.status); out.flush();
+        assertEquals(CaveNetworkService.status, read(reads, in::readUnsignedByte));
+        read(reads, in::readDouble);
+        return read(reads, in::readInt);
     }
 
     private static String issue(DataOutputStream out, DataInputStream in, ExecutorService reads, String player, String usid) throws Exception{
