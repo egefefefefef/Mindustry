@@ -490,6 +490,74 @@ class CaveNetworkProcessTests{
         }
     }
 
+    @Test void serializedCaveAcceptsPlayersWithoutReplacingSurfaceWorld() throws Exception{
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        Path log = directory.resolve("serial-players.log");
+        Client first = null, second = null;
+        try{
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            Core.settings.put("experimental-caves", true);
+            world.tile(5, 5).setBlock(Blocks.copperWall, Team.sharded);
+            CaveWorldTransfer.createCave(36912);
+            CaveWorldTransfer.travel();
+            mindustry.game.caves.CaveBackground.instance.setPlan(null);
+            Path input = directory.resolve("serial-players.msav");
+            Files.write(input, CaveSaveStore.instance.archive().inactiveWorld());
+            InetAddress localhost = InetAddress.getByName("127.0.0.1");
+            int port;
+            try(var tcp = new ServerSocket(0, 1, localhost)){
+                port = tcp.getLocalPort();
+                try(var udp = new DatagramSocket(new InetSocketAddress(localhost, port))){ assertEquals(port, udp.getLocalPort()); }
+            }
+            String classpath = System.getProperty("cave.worker.test.classpath");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                input.toString(), directory.resolve("serial-players-data").toString(), String.valueOf(port), "--frozen");
+            try(var control = CaveNetworkClient.launch(command, log, input, port, 30000);
+                var bridge = new CaveSerialNetworkBridge(control, Team.sharded::core, Team.sharded.id)){
+                String token1 = control.issue(new CaveAdmissionTickets.Identity("serial-one", "session-one", Team.sharded.id, "One", "en", 0xffffffff, false), 30000);
+                String token2 = control.issue(new CaveAdmissionTickets.Identity("serial-two", "session-two", Team.sharded.id, "Two", "en", 0xffffffff, false), 30000);
+                var ready1 = new CountDownLatch(1);
+                var ready2 = new CountDownLatch(1);
+                first = connect(port, token1, "One", ready1, null);
+                second = connect(port, token2, "Two", ready2, null);
+                for(int i = 0; i < 40 && (ready1.getCount() != 0 || ready2.getCount() != 0); i++){
+                    Thread.sleep(50);
+                    bridge.step(1);
+                }
+                assertEquals(0, ready1.getCount(), "First cave client must receive its world");
+                assertEquals(0, ready2.getCount(), "Second cave client must receive its world");
+                first.sendTCP(new ConnectConfirmCallPacket());
+                second.sendTCP(new ConnectConfirmCallPacket());
+                for(int i = 0; i < 40 && control.status().players() != 2; i++){
+                    Thread.sleep(50);
+                    bridge.step(1);
+                }
+                assertEquals(2, control.status().players());
+                assertFalse(state.rules.caveInterior);
+                assertSame(Blocks.copperWall, world.tile(5, 5).block());
+                first.stop();
+                for(int i = 0; i < 40 && control.status().players() != 1; i++){
+                    Thread.sleep(50);
+                    bridge.step(1);
+                }
+                assertEquals(1, control.status().players(), "The other cave player remains connected");
+                assertFalse(state.rules.caveInterior);
+                assertSame(Blocks.copperWall, world.tile(5, 5).block());
+            }
+        }catch(Throwable failure){
+            String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
+            throw new IllegalStateException("Serialized cave player test failed. Child log: " + childLog, failure);
+        }finally{
+            if(first != null) first.stop();
+            if(second != null) second.stop();
+            Core.settings.put("experimental-caves", previous);
+        }
+    }
+
     private record Rejection(CountDownLatch disconnected, AtomicBoolean worldReceived){}
 
     /** Test-only external listener: not wired to the real surface server. */

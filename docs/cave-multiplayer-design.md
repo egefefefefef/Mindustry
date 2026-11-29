@@ -104,8 +104,9 @@ The child snapshot by itself is not a paired save and must not be published as o
 requires a child started frozen before its first tick, synchronizes the surface
 core before each bounded cave step, and publishes the resulting inventory and
 cave snapshot while the surface game thread is blocked. The child's temporary
-shared capacity cannot exceed either core's capacity. A test exercises a real
-cave item source and a smaller surface capacity. This does not implement player
+shared capacity cannot exceed either core's capacity. Tests exercise a real
+cave item source, a smaller surface capacity, and two network clients in the
+stepped child alongside a separate surface world. This does not implement player
 handoffs, recovery of deferred work, durable paired saves, multiple teams, or
 acceptable frame-time guarantees; it must not be used to enable gameplay.
 
