@@ -20,6 +20,7 @@ import mindustry.entities.units.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.Teams.*;
+import mindustry.game.caves.CaveRelayRoute;
 import mindustry.gen.*;
 import mindustry.io.*;
 import mindustry.io.TypeIO.*;
@@ -60,6 +61,8 @@ public class NetClient implements ApplicationListener{
     private long lastSnapshotTimestamp;
     /** Last sent client snapshot ID. */
     private int lastSent;
+    /** One server-issued world-switch nonce, echoed only after the new world loads. */
+    private @Nullable String caveWorldNonce;
 
     /** List of entities that were removed, and need not be added while syncing. */
     private IntSet removed = new IntSet();
@@ -75,6 +78,16 @@ public class NetClient implements ApplicationListener{
 
     public NetClient(){
         addPacketHandler(WeatherCycle.clockPacket, WeatherCycle::receiveClock);
+        addPacketHandler(CaveRelayRoute.worldReadyPacket, value -> {
+            if(!net.client() || value == null || value.length() != 36) return;
+            try{
+                if(!UUID.fromString(value).toString().equals(value)) return;
+                caveWorldNonce = value;
+                // Stop sending snapshots as soon as the ordered switch marker
+                // arrives, even if worldDataBegin arrives in a later frame.
+                connecting = true;
+            }catch(IllegalArgumentException ignored){}
+        });
         Events.on(WorldLoadEvent.class, e -> WeatherCycle.resetClock());
         Events.on(ResetEvent.class, e -> WeatherCycle.resetClock());
 
@@ -126,6 +139,7 @@ public class NetClient implements ApplicationListener{
         });
 
         net.handleClient(Disconnect.class, packet -> {
+            caveWorldNonce = null;
             if(quietReset) return;
 
             connecting = false;
@@ -707,7 +721,12 @@ public class NetClient implements ApplicationListener{
         connecting = false;
         ui.join.hide();
         net.setClientLoaded(true);
-        Core.app.post(Call::connectConfirm);
+        String nonce = caveWorldNonce;
+        caveWorldNonce = null;
+        Core.app.post(() -> {
+            Call.connectConfirm();
+            if(nonce != null) Call.serverPacketReliable(CaveRelayRoute.worldReadyPacket, nonce);
+        });
         Time.runTask(40f, platform::updateRPC);
         Core.app.post(ui.loadfrag::hide);
         lastSnapshotTimestamp = Time.millis();
@@ -720,6 +739,7 @@ public class NetClient implements ApplicationListener{
         connecting = true;
         quietReset = false;
         quiet = false;
+        caveWorldNonce = null;
         lastSent = 0;
         lastSnapshotTimestamp = 0;
 

@@ -162,9 +162,11 @@ header, buffers early child frames and sends `worldDataBegin` before forwarding
 them. The pending-stream check and client reset share the surface send boundary,
 so an unfinished stream is rejected before the reset, and may be retried. Child
 asset negotiation is rejected before resetting the source client.
-Until the client confirms the cave world over TCP, the route drops client actions
-and transient cave UDP snapshots. This loading gate does not eliminate old UDP
-that arrives after confirmation. An integration test now uses the real surface
+Until the client confirms the cave world over TCP and echoes a fresh route nonce
+issued immediately before the reset, the route drops client actions and transient
+cave UDP snapshots. The nonce prevents a stale surface confirmation from opening
+the route; this loading gate does not eliminate old UDP that arrives after
+confirmation. An integration test now uses the real surface
 provider, a real client and the isolated cave process, and verifies that the reset
 precedes the cave world stream while the surface remains in place. The source
 player in that test is a detached stub, not a handoff. No gameplay code installs

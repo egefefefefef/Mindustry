@@ -2,6 +2,7 @@ package mindustry.game.caves;
 
 import mindustry.gen.Call;
 import mindustry.gen.ConnectConfirmCallPacket;
+import mindustry.gen.ServerPacketReliableCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.ArcNetProvider.PacketSerializer;
 import mindustry.net.ArcNetProvider.PacketSerializer.WirePacket;
@@ -12,6 +13,7 @@ import mindustry.net.Packets.StreamBegin;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import static mindustry.Vars.*;
@@ -27,12 +29,16 @@ import static mindustry.Vars.*;
  * multiplayer or remove any hosting guard on the basis of this class.
  */
 public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoCloseable{
+    public static final String worldReadyPacket = "arena-cave-world-ready-v1";
     private static final int maxPendingFrames = 256;
     private final Object lock = new Object();
+    private final String worldNonce = UUID.randomUUID().toString();
     private final ArcNetProvider.ArcConnection surface;
     private final ArrayDeque<WirePacket> pending = new ArrayDeque<>();
     private final PacketSerializer clientDecoder = new PacketSerializer(false);
+    private final PacketSerializer serverDecoder = new PacketSerializer(true);
     private CaveRelayLink link;
+    private WirePacket pendingConfirm;
     private boolean active, closed, worldReady, clientConfirmed;
 
     private CaveRelayRoute(ArcNetProvider.ArcConnection surface){ this.surface = surface; }
@@ -94,6 +100,9 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
             try{
                 surface.installCaveRoute(this, () -> {
                     resetStarted[0] = true;
+                    // Ordered before worldDataBegin on the same TCP stream;
+                    // the client echoes this nonce only after loading the cave.
+                    Call.clientPacketReliable(surface, worldReadyPacket, worldNonce);
                     Call.worldDataBegin(surface);
                 });
                 active = true;
@@ -116,12 +125,20 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
         synchronized(lock){
             if(closed || !active || link == null) throw new IOException("Cave route is not active");
             if(!clientConfirmed){
-                // The source connection can have old surface packets queued
-                // while the client loads. Forward nothing until it confirms
-                // the cave world on TCP. This is a loading gate, not a world
-                // epoch: delayed old UDP after confirmation remains unresolved.
-                if(!frame.reliable() || frame.packetId() != (Net.getPacketClassId(ConnectConfirmCallPacket.class) & 0xff)) return;
-                link.send(frame);
+                // A delayed surface connectConfirm is indistinguishable by ID.
+                // Hold it until the client echoes this route's fresh nonce after
+                // loading the cave; do not forward any other source-world data.
+                if(!frame.reliable()) return;
+                if(frame.packetId() == (Net.getPacketClassId(ConnectConfirmCallPacket.class) & 0xff)){
+                    pendingConfirm = frame;
+                    return;
+                }
+                if(frame.packetId() != (Net.getPacketClassId(ServerPacketReliableCallPacket.class) & 0xff)) return;
+                var packet = (ServerPacketReliableCallPacket)serverDecoder.decode(frame);
+                packet.handled();
+                if(!worldReadyPacket.equals(packet.type) || !worldNonce.equals(packet.contents) || pendingConfirm == null) return;
+                link.send(pendingConfirm);
+                pendingConfirm = null;
                 clientConfirmed = true;
                 return;
             }
@@ -173,6 +190,7 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
             if(closed) return;
             closed = true;
             pending.clear();
+            pendingConfirm = null;
             lock.notifyAll();
             boolean shouldDisconnect = disconnectSurface && active;
             if(link != null) link.close();

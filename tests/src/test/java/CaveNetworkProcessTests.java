@@ -625,6 +625,10 @@ class CaveNetworkProcessTests{
                 client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
                 client.addListener(new NetListener(){
                     @Override public void received(Connection con, Object object){
+                        if(object instanceof mindustry.gen.ClientPacketReliableCallPacket packet){
+                            packet.handled();
+                            if(CaveRelayRoute.worldReadyPacket.equals(packet.type)) events.add("nonce:" + packet.contents);
+                        }
                         if(object instanceof mindustry.gen.WorldDataBeginCallPacket) events.add("reset");
                         if(object instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) events.add("world");
                     }
@@ -646,12 +650,24 @@ class CaveNetworkProcessTests{
                 assertNull(events.poll(250, TimeUnit.MILLISECONDS), "Rejected admission must not reset the source client");
                 route = CaveRelayRoute.prepare(surface, childPort, 10000, token, source);
                 route.activate();
+                String marker = events.poll(20, TimeUnit.SECONDS);
+                assertNotNull(marker);
+                assertTrue(marker.startsWith("nonce:"));
+                String nonce = marker.substring("nonce:".length());
                 assertEquals("reset", events.poll(20, TimeUnit.SECONDS));
                 assertEquals("world", events.poll(20, TimeUnit.SECONDS));
                 assertTrue(client.sendUDP(new ConnectConfirmCallPacket()) > 0);
                 Thread.sleep(250);
                 assertEquals(0, control.status().players(), "UDP cannot confirm a new cave world");
                 client.sendTCP(new ConnectConfirmCallPacket());
+                var echo = new mindustry.gen.ServerPacketReliableCallPacket();
+                echo.type = CaveRelayRoute.worldReadyPacket;
+                echo.contents = "not-the-route-nonce";
+                client.sendTCP(echo);
+                Thread.sleep(250);
+                assertEquals(0, control.status().players(), "A stale confirmation or wrong nonce must not admit the player");
+                echo.contents = nonce;
+                client.sendTCP(echo);
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 while(control.status().players() != 1 && System.nanoTime() < deadline) Thread.sleep(50);
                 assertEquals(1, control.status().players());
