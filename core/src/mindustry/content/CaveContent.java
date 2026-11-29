@@ -23,10 +23,15 @@ public final class CaveContent{
 
     private CaveContent(){}
 
-    /** Both switches are required. This content must never be usable in campaign or multiplayer. */
+    /** Cave content visibility; this does not authorize travel or paired hosting. */
     public static boolean available(){
-        return WeatherCycle.localGame() && !state.isCampaign() && state.rules.caves &&
-            Core.settings != null && Core.settings.getBool("experimental-caves", false);
+        if(state == null || !state.isGame() || state.isEditor() || state.isCampaign() || !state.rules.caves || net == null) return false;
+        // Network clients follow the server's world rules, not their local
+        // experimental preference. A marker alone cannot enable hosting/travel.
+        if(net.client()) return state.rules.caveInterior && state.rules.caveNetworkContent;
+        boolean isolatedWorker = state.rules.caveInterior && headless && net.active() && net.server() && net.isLoopbackOnly() &&
+            netServer != null && netServer.hasCaveAdmission();
+        return (WeatherCycle.localGame() || isolatedWorker) && Core.settings != null && Core.settings.getBool("experimental-caves", false);
     }
 
     public static void load(){

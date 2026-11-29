@@ -256,6 +256,7 @@ public class Weather extends UnlockableContent{
 
     @Remote(called = Loc.server)
     public static void createWeather(Weather weather, float intensity, float duration, float windX, float windY){
+        if(state != null && state.rules != null && state.rules.caveInterior) return;
         weather.create(intensity, duration).windVector.set(windX, windY);
     }
 

@@ -299,6 +299,45 @@ class WeatherCycleTests{
     }
 
     @Test
+    void caveRejectsWeatherRulesAndStaleEntitiesWithoutDisablingSurfaceWeather() throws Exception{
+        var previousNet = net;
+        try{
+            var provider = (mindustry.net.Net.NetProvider)java.lang.reflect.Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class[]{mindustry.net.Net.NetProvider.class}, (proxy, method, args) -> null);
+            net = new mindustry.net.Net(provider);
+            var active = net.getClass().getDeclaredField("active");
+            var server = net.getClass().getDeclaredField("server");
+            active.setAccessible(true); server.setAccessible(true);
+            active.setBoolean(net, true); server.setBoolean(net, true);
+            state.rules.weather.clear();
+            var entry = new WeatherEntry(Weathers.rain);
+            entry.always = true;
+            state.rules.weather.add(entry);
+            state.rules.weatherCycle = false;
+            state.rules.caveInterior = true;
+            var update = mindustry.core.Logic.class.getDeclaredMethod("updateWeather");
+            update.setAccessible(true);
+            update.invoke(logic);
+            assertEquals(0, Groups.weather.size(), "Cave rules must not create rain");
+            mindustry.type.Weather.createWeather(Weathers.rain, 1f, 100f, 0f, 0f);
+            assertEquals(0, Groups.weather.size(), "Direct network weather calls must not create cave weather");
+            // Simulate entities loaded from an older save or a stale snapshot.
+            Weathers.rain.create(1f, 100f);
+            Weathers.fog.create(1f, 100f);
+            assertEquals(2, Groups.weather.size());
+            logic.update();
+            assertEquals(0, Groups.weather.size(), "Stale cave weather must be removed before effects run");
+            assertEquals(1, state.rules.weather.size, "Do not mutate the saved weather rule");
+            state.rules.caveInterior = false;
+            update.invoke(logic);
+            assertTrue(Weathers.rain.isActive(), "Surface weather remains active");
+        }finally{
+            state.rules.caveInterior = false;
+            net = previousNet;
+        }
+    }
+
+    @Test
     void multiplayerServerDrivesWeatherAndIgnoresLocalRainPreference() throws Exception{
         var previousNet = net;
         int previousMode = Core.settings.getInt("weathercycle-rainmode", 0);

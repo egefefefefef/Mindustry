@@ -15,6 +15,7 @@ import mindustry.content.*;
 import mindustry.core.GameState.*;
 import mindustry.entities.units.*;
 import mindustry.game.*;
+import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.game.EventType.*;
 import mindustry.game.Teams.*;
 import mindustry.gen.*;
@@ -134,6 +135,23 @@ public class NetServer implements ApplicationListener{
     private Seq<NetConnection> tempConnections = new Seq<>(false);
     /** Used for entity snapshot timing. */
     public long snapshotSyncTime;
+    private @Nullable CaveAdmissionTickets caveAdmission;
+
+    /** True only after the isolated cave admission gate has been configured. */
+    public boolean hasCaveAdmission(){ return caveAdmission != null; }
+
+    /**
+     * Require single-use tickets on an isolated cave server. Configure exactly
+     * once before listening. This gate is only one part of a future private
+     * router: no gameplay, parent IPC or player transfer is enabled by it.
+     */
+    public void requireCaveAdmission(CaveAdmissionTickets tickets){
+        if(tickets == null || caveAdmission != null || net == null || net.active() || !net.isLoopbackOnly() ||
+            state == null || state.rules == null || !state.rules.caveInterior || !headless){
+            throw new IllegalStateException("Cave admission requires a non-listening isolated cave server");
+        }
+        caveAdmission = tickets;
+    }
 
     public NetServer(){
 
@@ -158,7 +176,35 @@ public class NetServer implements ApplicationListener{
         net.handleServer(ConnectPacket.class, (con, packet) -> {
             if(con.kicked) return;
 
-            if(con.address.startsWith("steam:")){
+            CaveAdmissionTickets.Identity caveIdentity = null;
+            if(caveAdmission != null){
+                // The private router places the single-use ticket in the USID
+                // field. Never trust the UUID, USID or team supplied by a child
+                // connection; restore them exclusively from the ticket issuer.
+                caveIdentity = caveAdmission.redeem(packet.usid);
+                if(caveIdentity == null){
+                    con.kick(KickReason.idInUse);
+                    return;
+                }
+                packet.uuid = caveIdentity.playerId();
+                packet.usid = caveIdentity.usid();
+                packet.name = caveIdentity.name();
+                packet.locale = caveIdentity.locale();
+                packet.color = caveIdentity.color();
+                packet.mobile = caveIdentity.mobile();
+                if(Groups.player.contains(p -> p.uuid().equals(packet.uuid))){
+                    con.kick(KickReason.idInUse);
+                    return;
+                }
+                for(NetConnection other : net.getConnections()){
+                    if(other != con && other.hasBegunConnecting && packet.uuid.equals(other.uuid)){
+                        con.kick(KickReason.idInUse);
+                        return;
+                    }
+                }
+            }
+
+            if(caveIdentity == null && con.address.startsWith("steam:")){
                 packet.uuid = con.address.substring("steam:".length());
             }
 
@@ -170,7 +216,9 @@ public class NetServer implements ApplicationListener{
 
             if(admins.isIPBanned(con.address) || admins.isSubnetBanned(con.address) || con.kicked || !con.isConnected()) return;
 
-            if(admins.checkUuidChanges(con.address, packet.uuid)){
+            // Internal routed players all share loopback; the public server is
+            // responsible for IP-based admission and duplicate-ID limits.
+            if(caveIdentity == null && admins.checkUuidChanges(con.address, packet.uuid)){
                 Log.info("Banning IP @ due to more than @ ID changes in @ hour(s).", con.address, Config.uuidChangeLimit.num(), Config.uuidChangeTimePeriod.num());
                 con.kick(KickReason.banned);
                 return;
@@ -314,8 +362,9 @@ public class NetServer implements ApplicationListener{
 
             con.player = player;
 
-            //playing in pvp mode automatically assigns players to teams
-            player.team(assignTeam(player));
+            // Internal cave handoffs restore the already-authorized team;
+            // ordinary servers retain their existing team assignment behavior.
+            player.team(caveIdentity == null ? assignTeam(player) : Team.get(caveIdentity.team()));
 
             sendWorldAndAssets(player);
 

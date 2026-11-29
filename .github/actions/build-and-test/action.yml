@@ -60,6 +60,8 @@ runs:
         set -o pipefail
         jar tf desktop/build/libs/Mindustry.jar > /tmp/mindustry-desktop-contents.txt
         grep -Fx 'mindustry/server/CavePersistentService.class' /tmp/mindustry-desktop-contents.txt
+        grep -Fx 'mindustry/server/CaveNetworkService.class' /tmp/mindustry-desktop-contents.txt
+        grep -Fx 'mindustry/server/CaveBarrierApplication.class' /tmp/mindustry-desktop-contents.txt
         grep -Fx 'mindustry/server/CaveSimulationWorker.class' /tmp/mindustry-desktop-contents.txt
         grep -Fx 'mindustry/server/CaveWorkerApplication.class' /tmp/mindustry-desktop-contents.txt
         grep -Fx 'arc/backend/headless/HeadlessApplication.class' /tmp/mindustry-desktop-contents.txt

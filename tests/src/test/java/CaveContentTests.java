@@ -99,8 +99,17 @@ class CaveContentTests{
             active.setBoolean(net, true);
             try{
                 assertFalse(CaveContent.available());
+                state.rules.caveInterior = true;
+                state.rules.caveNetworkContent = true;
+                Core.settings.put("experimental-caves", false);
+                assertTrue(CaveContent.available(), "A client follows the cave server's advertised content, not its local preference");
+                assertFalse(CaveContent.rubyDrill.isHidden());
+                state.rules.caveNetworkContent = false;
+                assertFalse(CaveContent.available(), "An unadvertised network world remains unchanged");
             }finally{
                 active.setBoolean(net, false);
+                state.rules.caveInterior = false;
+                state.rules.caveNetworkContent = false;
             }
         }finally{
             Core.settings.put("experimental-caves", previous);

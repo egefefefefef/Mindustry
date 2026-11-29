@@ -389,6 +389,9 @@ public class Logic implements ApplicationListener{
     }
 
     protected void updateWeather(){
+        // A cave must stay dry even if an old or edited save contains weather
+        // rules. Leave those rules untouched so the surface world is unaffected.
+        if(state.rules.caveInterior) return;
         if(WeatherCycle.enabled()){
             WeatherCycle.update();
             return;
@@ -624,6 +627,10 @@ public class Logic implements ApplicationListener{
                 if(!net.client() && state.wavetime <= 0 && state.rules.waves){
                     runWave();
                 }
+
+                // Remove stale weather entities from cave saves or network
+                // snapshots before they can apply effects, on server and client.
+                if(state.rules.caveInterior) Groups.weather.each(w -> w.remove());
 
                 //apply weather attributes
                 state.envAttrs.clear();

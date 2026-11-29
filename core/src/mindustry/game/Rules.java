@@ -189,6 +189,8 @@ public class Rules{
     public boolean caves = false;
     /** Internal marker for a generated underground world. */
     public boolean caveInterior = false;
+    /** Server-advertised cave content visibility; not permission to transfer or host a paired save. */
+    public boolean caveNetworkContent = false;
     /** Shared core limit for a generated cave; ignored outside cave worlds. */
     public int caveStorageCapacity = 0;
     /** Block placement limits by type. */
