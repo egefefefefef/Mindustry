@@ -181,7 +181,7 @@ class CaveNetworkProcessTests{
     @Test void parentControlClientChecksIdentityAndDiscardsFailedSession() throws Exception{
         boolean previous = Core.settings.getBool("experimental-caves", false);
         Path log = directory.resolve("client-child.log");
-        Client replay = null;
+        Client replay = null, admitted = null;
         try{
             logic.reset();
             world.loadMap(ApplicationTests.testMap);
@@ -221,7 +221,15 @@ class CaveNetworkProcessTests{
                 int[] replacement = inventory.counts();
                 int copper = mindustry.content.Items.copper.id;
                 replacement[copper] += replacement[copper] == inventory.capacity() ? -1 : 1;
-                var updated = control.replaceInventory(barrier, inventory, replacement);
+                assertThrows(IllegalArgumentException.class, () -> control.advanceFrozen(barrier, inventory, replacement, 0));
+                double beforeAdvance = control.status().tick();
+                var advanced = control.advanceFrozen(barrier, inventory, replacement, 3);
+                assertEquals(beforeAdvance + 3d, control.status().tick(), 0.0001d);
+                assertArrayEquals(replacement, advanced.counts());
+                Thread.sleep(100);
+                assertEquals(beforeAdvance + 3d, control.status().tick(), 0.0001d, "Child remains frozen between explicit steps");
+                replacement[copper] += replacement[copper] == advanced.capacity() ? -1 : 1;
+                var updated = control.replaceInventory(barrier, advanced, replacement);
                 assertArrayEquals(replacement, updated.counts());
                 assertTrue(updated.revision() > inventory.revision());
                 int[] invalid = replacement.clone(); invalid[copper] = -1;
@@ -245,6 +253,22 @@ class CaveNetworkProcessTests{
                 control.resume(barrier);
                 assertThrows(IllegalArgumentException.class, () -> control.resume(barrier));
                 assertThrows(IllegalArgumentException.class, () -> control.inventory(barrier, Team.sharded.id, itemNames));
+                String admittedToken = control.issue(new CaveAdmissionTickets.Identity("active-player", "active-session", Team.sharded.id, "Active", "en", 0xff00ffff, false), 30000);
+                var worldReady = new CountDownLatch(1);
+                admitted = connect(port, admittedToken, "Active", worldReady, null);
+                assertTrue(worldReady.await(20, TimeUnit.SECONDS));
+                admitted.sendTCP(new ConnectConfirmCallPacket());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while(control.status().players() != 1 && System.nanoTime() < deadline) Thread.sleep(50);
+                assertEquals(1, control.status().players());
+                var secondBarrier = control.freeze();
+                admitted.stop();
+                Thread.sleep(250);
+                assertEquals(1, control.status().players(), "Disconnect stays queued while frozen");
+                var prior = control.inventory(secondBarrier, Team.sharded.id, itemNames);
+                control.advanceFrozen(secondBarrier, prior, prior.counts(), 1);
+                assertEquals(0, control.status().players(), "Explicit frozen step processes queued disconnect");
+                control.resume(secondBarrier);
                 String token = control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.sharded.id, "Player", "en", 0xff00ffff, false), 30000);
                 control.revoke("player");
                 var disconnected = new CountDownLatch(1);
@@ -262,6 +286,7 @@ class CaveNetworkProcessTests{
             throw new IllegalStateException("Cave control client test failed. Child log: " + childLog, failure);
         }finally{
             if(replay != null) replay.stop();
+            if(admitted != null) admitted.stop();
             Core.settings.put("experimental-caves", previous);
         }
     }

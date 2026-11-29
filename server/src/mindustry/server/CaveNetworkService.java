@@ -2,6 +2,8 @@ package mindustry.server;
 
 import arc.ApplicationListener;
 import arc.Core;
+import arc.mock.MockGraphics;
+import arc.util.Time;
 import mindustry.content.CaveContent;
 import mindustry.core.GameState.State;
 import mindustry.game.Team;
@@ -36,7 +38,7 @@ public final class CaveNetworkService{
     public static final int status = CaveNetworkProtocol.status, issue = CaveNetworkProtocol.issue;
     public static final int revoke = CaveNetworkProtocol.revoke, quit = CaveNetworkProtocol.quit, snapshot = CaveNetworkProtocol.snapshot;
     public static final int freeze = CaveNetworkProtocol.freeze, resume = CaveNetworkProtocol.resume;
-    public static final int inventory = CaveNetworkProtocol.inventory, replaceInventory = CaveNetworkProtocol.replaceInventory;
+    public static final int inventory = CaveNetworkProtocol.inventory, replaceInventory = CaveNetworkProtocol.replaceInventory, advance = CaveNetworkProtocol.advance;
     private static final long requestTimeout = 10;
 
     private CaveNetworkService(){}
@@ -150,11 +152,15 @@ public final class CaveNetworkService{
                         out.writeUTF(data.names()[i]); out.writeInt(data.counts()[i]);
                     }
                     out.flush();
-                }else if(command == replaceInventory){
+                }else if(command == replaceInventory || command == advance){
                     long barrier = in.readLong(); int team = in.readInt(), capacity = in.readInt();
                     long revision = in.readLong(); int length = in.readInt();
+                    int ticks = command == advance ? in.readInt() : 0;
                     if(activeBarrier == 0 || barrier != activeBarrier || team < 0 || team > 255 || capacity < 1 ||
-                        revision < 0 || length < 1 || length > 4096) throw new IOException("Invalid cave inventory replacement");
+                        revision < 0 || length < 1 || length > 4096 ||
+                        (command == advance && (ticks < 1 || ticks > CaveNetworkProtocol.maxAdvanceTicks))){
+                        throw new IOException("Invalid cave inventory replacement");
+                    }
                     int[] counts = new int[length]; long total = 0;
                     for(int i = 0; i < length; i++){
                         counts[i] = in.readInt();
@@ -162,8 +168,12 @@ public final class CaveNetworkService{
                         total += counts[i];
                     }
                     if(total > Integer.MAX_VALUE) throw new IOException("Cave inventory overflow");
-                    Replacement result = onMain(() -> replaceInventory(team, capacity, revision, counts));
-                    out.writeByte(replaceInventory); out.writeLong(barrier); out.writeInt(team); out.writeLong(result.revision());
+                    Replacement result = onMain(() -> replaceInventory(team, capacity, revision, counts, ticks));
+                    out.writeByte(command); out.writeLong(barrier); out.writeInt(team); out.writeLong(result.revision());
+                    if(command == advance){
+                        out.writeInt(result.counts().length);
+                        for(int amount : result.counts()) out.writeInt(amount);
+                    }
                     out.writeInt(result.snapshot().length); out.write(CaveSimulationExchange.digest(result.snapshot()));
                     out.write(result.snapshot()); out.flush();
                 }else if(command == issue){
@@ -198,7 +208,7 @@ public final class CaveNetworkService{
     }
 
     private record InventoryData(int capacity, long revision, String[] names, int[] counts){}
-    private record Replacement(long revision, byte[] snapshot){}
+    private record Replacement(long revision, int[] counts, byte[] snapshot){}
 
     private static CoreBuild caveCore(int team){
         if(!((CaveBarrierApplication)Core.app).frozen()) throw new IllegalStateException("Cave inventory requires a barrier");
@@ -228,7 +238,7 @@ public final class CaveNetworkService{
         return new InventoryData(core.storageCapacity, revision, names, counts);
     }
 
-    private static Replacement replaceInventory(int team, int capacity, long revision, int[] counts){
+    private static Replacement replaceInventory(int team, int capacity, long revision, int[] counts, int ticks){
         CoreBuild core = caveCore(team);
         ItemModule module = core.items;
         if(core.storageCapacity != capacity || module.revision() != revision || counts.length != content.items().size || module.length() != counts.length){
@@ -238,13 +248,30 @@ public final class CaveNetworkService{
         // bound even when items move between types.
         for(int i = 0; i < counts.length; i++) if(counts[i] < module.get(content.item(i))) module.set(content.item(i), counts[i]);
         for(int i = 0; i < counts.length; i++) if(counts[i] > module.get(content.item(i))) module.set(content.item(i), counts[i]);
-        long updatedRevision = module.revision();
+        // The parent must keep the surface game thread blocked during these
+        // ticks; the child remains frozen between explicit advances. Pending
+        // game tasks are replayed before the first tick, never between worlds.
+        if(ticks > 0){
+            ((CaveBarrierApplication)Core.app).drainFrozen();
+            for(int i = 0; i < ticks; i++){
+                ((MockGraphics)Core.graphics).incrementFrameId();
+                Time.updateGlobal();
+                asyncCore.begin();
+                logic.update();
+                netServer.update();
+                asyncCore.end();
+            }
+        }
         asyncCore.awaitWorldTasks();
+        InventoryData result = readInventory(team);
+        if(Team.get(team).core() != core || core.items != module || core.storageCapacity != capacity){
+            throw new IllegalStateException("Cave core changed during inventory advance");
+        }
         byte[] snapshot = CaveSaveStore.instance.captureWorld();
-        if(Team.get(team).core() != core || core.items != module || core.storageCapacity != capacity || module.revision() != updatedRevision){
+        if(Team.get(team).core() != core || core.items != module || core.storageCapacity != capacity || module.revision() != result.revision()){
             throw new IllegalStateException("Cave core changed during inventory capture");
         }
-        return new Replacement(updatedRevision, snapshot);
+        return new Replacement(result.revision(), result.counts(), snapshot);
     }
 
     private static <T> T onMain(Supplier<T> action) throws Exception{

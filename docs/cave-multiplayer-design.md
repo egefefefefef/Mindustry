@@ -91,6 +91,11 @@ counts and capture the updated snapshot. Tests verify ticks stop, a disconnect
 waits until resume, and updated counts survive loading a new child. These are not
 a two-world transaction: the caller still has to freeze the surface, reconcile
 inventory and player locations, handle failure and atomically persist both worlds.
+An experimental bounded frozen-step command replaces one team's cave inventory,
+executes queued game tasks and advances a few cave ticks while the parent is
+expected to block its own game thread. It can help establish a serial schedule,
+but deferred tasks, transfer handoffs, multi-team inventory, performance, and
+crash recovery remain unsolved; its snapshots are not production saves.
 The child snapshot by itself is not a paired save and must not be published as one.
 
 `CaveLiveInventoryBridge` is an uninstalled single-team experiment: it freezes

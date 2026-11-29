@@ -204,6 +204,48 @@ public final class CaveNetworkClient implements AutoCloseable{
         });
     }
 
+    /**
+     * Replace one frozen core, process queued cave tasks and advance bounded
+     * ticks while the caller holds the surface game thread. This is a prototype:
+     * pending deferred tasks, multiple teams, world transfer and crash-safe
+     * publication are not coordinated. Never use it for gameplay yet.
+     */
+    public synchronized Inventory advanceFrozen(FrozenSnapshot barrier, Inventory expected, int[] inputCounts, int ticks) throws IOException{
+        requireBarrier(barrier);
+        if(expected == null || expected.owner != this || expected.barrier != barrier || inputCounts == null ||
+            inputCounts.length != expected.counts.length || ticks < 1 || ticks > CaveNetworkProtocol.maxAdvanceTicks){
+            throw new IllegalArgumentException("Invalid frozen cave step");
+        }
+        int[] source = inputCounts.clone(); long total = 0;
+        for(int amount : source){
+            if(amount < 0 || amount > expected.capacity) throw new IllegalArgumentException("Invalid cave step inventory");
+            total += amount;
+        }
+        if(total > Integer.MAX_VALUE) throw new IllegalArgumentException("Cave step inventory overflow");
+        return call(() -> {
+            output.writeByte(CaveNetworkProtocol.advance); output.writeLong(barrier.token);
+            output.writeInt(expected.team); output.writeInt(expected.capacity); output.writeLong(expected.revision);
+            output.writeInt(source.length); output.writeInt(ticks);
+            for(int amount : source) output.writeInt(amount);
+            output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.advance || input.readLong() != barrier.token || input.readInt() != expected.team){
+                throw new IOException("Invalid frozen cave step response");
+            }
+            long revision = input.readLong(); int length = input.readInt();
+            if(revision < expected.revision || length != source.length) throw new IOException("Invalid cave step revision or item count");
+            int[] result = new int[length]; long sum = 0;
+            for(int i = 0; i < result.length; i++){
+                result[i] = input.readInt();
+                if(result[i] < 0 || result[i] > expected.capacity) throw new IOException("Invalid cave step item amount");
+                sum += result[i];
+            }
+            if(sum > Integer.MAX_VALUE) throw new IOException("Cave step inventory overflow");
+            byte[] snapshot = readSnapshot();
+            barrier.snapshot = snapshot;
+            return new Inventory(this, barrier, expected.team, expected.capacity, revision, result);
+        });
+    }
+
     private void requireBarrier(FrozenSnapshot barrier){
         if(barrier == null || barrier.owner != this || barrier != frozen) throw new IllegalArgumentException("Invalid cave barrier");
     }

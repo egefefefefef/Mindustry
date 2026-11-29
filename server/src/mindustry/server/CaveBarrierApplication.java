@@ -50,6 +50,11 @@ final class CaveBarrierApplication extends HeadlessApplication{
 
     void postControl(Runnable task){ super.post(task); }
 
+    @Override public void defaultUpdate(){
+        // A frozen world must not advance Arc's global clock in the background.
+        if(!frozen) super.defaultUpdate();
+    }
+
     boolean frozen(){ return frozen; }
 
     void freeze(){
@@ -57,15 +62,18 @@ final class CaveBarrierApplication extends HeadlessApplication{
         frozen = true;
     }
 
-    void resume(){
+    void drainFrozen(){
         if(Thread.currentThread() != getMainThread() || !frozen) throw new IllegalStateException("Invalid cave barrier state");
-        // Drain already-admitted tasks in order before the next logic update.
-        // Tasks they post are wrapped and run in a later normal queue pass.
+        // Tasks posted while draining are wrapped and run in a later queue pass.
         while(!held.isEmpty()){
             Runnable task = held.removeFirst();
             pending.decrementAndGet();
             task.run();
         }
+    }
+
+    void resume(){
+        drainFrozen();
         frozen = false;
     }
 }
