@@ -1,5 +1,12 @@
+import arc.Core;
+import arc.net.Client;
+import arc.net.NetListener;
 import arc.net.Server;
+import arc.mock.MockApplication;
 import mindustry.net.ArcNetProvider;
+import mindustry.net.Net;
+import mindustry.net.Packets.Connect;
+import mindustry.gen.Player;
 import mindustry.net.Packets.StreamBegin;
 import mindustry.gen.SendChatMessageCallPacket;
 import java.nio.ByteBuffer;
@@ -10,7 +17,8 @@ import java.lang.reflect.Field;
 import java.net.*;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.ServerSocketChannel;
-import java.util.concurrent.TimeUnit;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -119,6 +127,90 @@ class CaveLoopbackNetworkTests{
                 if(thread != null) thread.join(100);
             }while(thread != null && thread.isAlive() && System.nanoTime() < deadline);
             if(thread != null) assertFalse(thread.isAlive(), "Network thread must stop");
+        }
+    }
+
+    @Test void realProviderRoutesOneConnectionAndKeepsSurfaceTrafficSeparate() throws Exception{
+        var oldApp = Core.app;
+        var oldNet = mindustry.Vars.net;
+        var provider = new ArcNetProvider(true, true);
+        var listener = (Server)field(provider, "server");
+        Client first = null, second = null;
+        var connected = new LinkedBlockingQueue<ArcNetProvider.ArcConnection>();
+        var surfaceMessages = new LinkedBlockingQueue<String>();
+        var caveFrames = new LinkedBlockingQueue<Boolean>();
+        var disconnected = new CountDownLatch(1);
+        try{
+            // Inline posting lets this test drive the real listener with the
+            // headless test application's main loop already stopped.
+            Core.app = new MockApplication();
+            mindustry.Vars.net = new Net(provider);
+            mindustry.Vars.net.handleServer(Connect.class, (con, packet) -> {
+                con.hasConnected = true;
+                con.player = Player.create(); // detached, representing a quiesced source
+                connected.add((ArcNetProvider.ArcConnection)con);
+            });
+            mindustry.Vars.net.handleServer(SendChatMessageCallPacket.class, (con, packet) -> surfaceMessages.add(packet.message));
+            InetAddress loopback = InetAddress.getByName("127.0.0.1");
+            int port;
+            try(var tcp = new ServerSocket(0, 1, loopback)){
+                port = tcp.getLocalPort();
+                try(var udp = new DatagramSocket(new InetSocketAddress(loopback, port))){ assertEquals(port, udp.getLocalPort()); }
+            }
+            provider.hostServer(port);
+            var firstSurface = new AtomicInteger();
+            var secondSurface = new CountDownLatch(1);
+            first = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
+            first.addListener(new NetListener(){
+                @Override public void received(arc.net.Connection con, Object object){
+                    if(object instanceof StreamBegin) firstSurface.incrementAndGet();
+                }
+            });
+            first.start(); first.connect(10000, "127.0.0.1", port, port);
+            var routed = connected.poll(10, TimeUnit.SECONDS);
+            assertNotNull(routed);
+            second = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
+            second.addListener(new NetListener(){
+                @Override public void received(arc.net.Connection con, Object object){
+                    if(object instanceof StreamBegin) secondSurface.countDown();
+                }
+            });
+            second.start(); second.connect(10000, "127.0.0.1", port, port);
+            assertNotNull(connected.poll(10, TimeUnit.SECONDS));
+            var route = new ArcNetProvider.CaveRoute(){
+                @Override public void receive(ArcNetProvider.PacketSerializer.WirePacket frame){ caveFrames.add(frame.reliable()); }
+                @Override public void disconnected(){ disconnected.countDown(); }
+            };
+            routed.installCaveRoute(route);
+            var packet = new SendChatMessageCallPacket();
+            packet.message = "separate-world";
+            assertTrue(first.sendTCP(packet) > 0);
+            assertTrue(first.sendUDP(packet) > 0);
+            Boolean frameA = caveFrames.poll(10, TimeUnit.SECONDS), frameB = caveFrames.poll(10, TimeUnit.SECONDS);
+            assertNotNull(frameA); assertNotNull(frameB);
+            assertNotEquals(frameA, frameB, "TCP and UDP must retain their original transports");
+            assertTrue(second.sendTCP(packet) > 0);
+            assertEquals(packet.message, surfaceMessages.poll(10, TimeUnit.SECONDS));
+            var broadcast = new StreamBegin(); broadcast.type = (byte)Net.packetIdWorldStream; broadcast.total = 1;
+            provider.sendAllServer(broadcast, true);
+            assertTrue(secondSurface.await(10, TimeUnit.SECONDS));
+            Thread.sleep(150);
+            assertEquals(0, firstSurface.get(), "Surface broadcasts must not reach the cave route");
+            first.stop();
+            assertTrue(disconnected.await(10, TimeUnit.SECONDS));
+        }finally{
+            if(first != null){ first.stop(); first.dispose(); }
+            if(second != null){ second.stop(); second.dispose(); }
+            Thread thread = (Thread)field(provider, "serverThread");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            do{
+                listener.stop();
+                if(thread != null) thread.join(100);
+            }while(thread != null && thread.isAlive() && System.nanoTime() < deadline);
+            if(thread != null) assertFalse(thread.isAlive());
+            listener.dispose();
+            mindustry.Vars.net = oldNet;
+            Core.app = oldApp;
         }
     }
 
