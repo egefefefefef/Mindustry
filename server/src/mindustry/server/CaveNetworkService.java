@@ -13,6 +13,7 @@ import mindustry.game.caves.CaveSimulationExchange;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
 import mindustry.world.blocks.storage.CoreBlock.CoreBuild;
+import mindustry.world.modules.ItemModule;
 
 import java.io.*;
 import java.nio.file.*;
@@ -211,30 +212,39 @@ public final class CaveNetworkService{
     private static InventoryData readInventory(int team){
         CoreBuild core = caveCore(team);
         int size = content.items().size;
-        if(size < 1 || size > 4096) throw new IllegalStateException("Invalid cave item registry");
+        if(size < 1 || size > 4096 || core.items.length() != size) throw new IllegalStateException("Invalid cave item registry");
+        ItemModule module = core.items;
+        long revision = module.revision();
         String[] names = new String[size]; int[] counts = new int[size]; long total = 0;
         for(int i = 0; i < size; i++){
             names[i] = content.item(i).name;
-            counts[i] = core.items.get(content.item(i));
+            counts[i] = module.get(content.item(i));
             if(counts[i] < 0 || counts[i] > core.storageCapacity) throw new IllegalStateException("Invalid cave inventory");
             total += counts[i];
         }
-        if(total > Integer.MAX_VALUE || core.items.revision() < 0) throw new IllegalStateException("Invalid cave inventory total or revision");
-        return new InventoryData(core.storageCapacity, core.items.revision(), names, counts);
+        if(total > Integer.MAX_VALUE || revision < 0 || core.items != module || module.revision() != revision){
+            throw new IllegalStateException("Invalid or changing cave inventory");
+        }
+        return new InventoryData(core.storageCapacity, revision, names, counts);
     }
 
     private static Replacement replaceInventory(int team, int capacity, long revision, int[] counts){
         CoreBuild core = caveCore(team);
-        if(core.storageCapacity != capacity || core.items.revision() != revision || counts.length != content.items().size){
+        ItemModule module = core.items;
+        if(core.storageCapacity != capacity || module.revision() != revision || counts.length != content.items().size || module.length() != counts.length){
             throw new IllegalStateException("Stale cave inventory transaction");
         }
-        for(int i = 0; i < counts.length; i++) core.items.set(content.item(i), counts[i]);
+        // Reductions first keep the aggregate item total within the integer
+        // bound even when items move between types.
+        for(int i = 0; i < counts.length; i++) if(counts[i] < module.get(content.item(i))) module.set(content.item(i), counts[i]);
+        for(int i = 0; i < counts.length; i++) if(counts[i] > module.get(content.item(i))) module.set(content.item(i), counts[i]);
+        long updatedRevision = module.revision();
         asyncCore.awaitWorldTasks();
         byte[] snapshot = CaveSaveStore.instance.captureWorld();
-        if(Team.get(team).core() != core || core.storageCapacity != capacity){
+        if(Team.get(team).core() != core || core.items != module || core.storageCapacity != capacity || module.revision() != updatedRevision){
             throw new IllegalStateException("Cave core changed during inventory capture");
         }
-        return new Replacement(core.items.revision(), snapshot);
+        return new Replacement(updatedRevision, snapshot);
     }
 
     private static <T> T onMain(Supplier<T> action) throws Exception{

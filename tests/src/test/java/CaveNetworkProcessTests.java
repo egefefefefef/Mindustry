@@ -341,6 +341,59 @@ class CaveNetworkProcessTests{
         }
     }
 
+    @Test void failedPairWriteRestoresSurfaceInventoryAndDiscardsChild() throws Exception{
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        Path log = directory.resolve("write-failure-child.log");
+        try{
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            Core.settings.put("experimental-caves", true);
+            Team.sharded.core().items.clear();
+            Team.sharded.core().items.set(mindustry.content.Items.copper, 100);
+            CaveWorldTransfer.createCave(1234);
+            Path input = directory.resolve("write-failure-cave.msav");
+            Files.write(input, CaveSaveStore.instance.captureWorld());
+            CaveWorldTransfer.travel();
+            InetAddress localhost = InetAddress.getByName("127.0.0.1");
+            int port;
+            try(var tcp = new ServerSocket(0, 1, localhost)){
+                port = tcp.getLocalPort();
+                try(var udp = new DatagramSocket(new InetSocketAddress(localhost, port))){ assertEquals(port, udp.getLocalPort()); }
+            }
+            String classpath = System.getProperty("cave.worker.test.classpath");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                input.toString(), directory.resolve("write-failure-data").toString(), String.valueOf(port));
+            String[] names = new String[content.items().size];
+            for(var item : content.items()) names[item.id] = item.name;
+            try(var control = CaveNetworkClient.launch(command, log, input, port, 30000);
+                var bridge = new CaveLiveInventoryBridge(control, Team.sharded::core, Team.sharded.id, 0)){
+                Team.sharded.core().items.set(mindustry.content.Items.copper, 95);
+                var barrier = control.freeze();
+                var cave = control.inventory(barrier, Team.sharded.id, names);
+                int[] counts = cave.counts(); counts[mindustry.content.Items.copper.id] = 105;
+                control.replaceInventory(barrier, cave, counts);
+                control.resume(barrier);
+                Path target = directory.resolve("nonempty-target");
+                Files.createDirectory(target);
+                Files.writeString(target.resolve("keep"), "unchanged");
+                assertThrows(IOException.class, () -> bridge.checkpoint(target, Map.of()));
+                assertTrue(bridge.failed());
+                assertEquals(95, Team.sharded.core().items.get(mindustry.content.Items.copper),
+                    "An unpublished merge must roll back the surface core");
+                assertEquals("unchanged", Files.readString(target.resolve("keep")));
+                assertThrows(IOException.class, control::status);
+            }
+        }catch(Throwable failure){
+            String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
+            throw new IllegalStateException("Cave checkpoint failure test failed. Child log: " + childLog, failure);
+        }finally{
+            Core.settings.put("experimental-caves", previous);
+        }
+    }
+
     private record Rejection(CountDownLatch disconnected, AtomicBoolean worldReceived){}
 
     /** Test-only external listener: not wired to the real surface server. */

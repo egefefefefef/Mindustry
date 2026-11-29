@@ -1,6 +1,7 @@
 package mindustry.game.caves;
 
 import mindustry.world.blocks.storage.CoreBlock.CoreBuild;
+import mindustry.world.modules.ItemModule;
 
 import java.io.IOException;
 import java.nio.file.Path;
@@ -78,10 +79,10 @@ public final class CaveLiveInventoryBridge implements AutoCloseable{
             int[] merged = merge(baseline, before.counts, cave.counts(), Math.min(before.capacity, cave.capacity()));
             child.replaceInventory(barrier, cave, merged);
             assertSurfaceUnchanged(before);
-            for(int i = 0; i < merged.length; i++) before.core.items.set(content.item(i), merged[i]);
-            writtenRevision = before.core.items.revision();
+            replaceCounts(before.module, merged);
+            writtenRevision = before.module.revision();
             byte[] surface = CaveSaveStore.instance.captureWorld();
-            if(surfaceCore.get() != before.core || before.core.items.revision() != writtenRevision || before.core.storageCapacity != before.capacity){
+            if(surfaceCore.get() != before.core || before.core.items != before.module || before.module.revision() != writtenRevision || before.core.storageCapacity != before.capacity){
                 throw new IOException("Surface inventory changed during checkpoint");
             }
             var checkpoint = new CaveNetworkCheckpoint(revision + 1, surface, barrier.snapshot(), locations);
@@ -97,10 +98,10 @@ public final class CaveLiveInventoryBridge implements AutoCloseable{
             // restore only if no unexpected mutation happened after our writes.
             if(!published && before != null && writtenRevision >= 0){
                 try{
-                    if(surfaceCore.get() != before.core || before.core.items.revision() != writtenRevision || before.core.storageCapacity != before.capacity){
+                    if(surfaceCore.get() != before.core || before.core.items != before.module || before.module.revision() != writtenRevision || before.core.storageCapacity != before.capacity){
                         throw new IllegalStateException("Surface changed; recover from prior checkpoint");
                     }
-                    for(int i = 0; i < before.counts.length; i++) before.core.items.set(content.item(i), before.counts[i]);
+                    replaceCounts(before.module, before.counts);
                 }catch(RuntimeException rollback){ failure.addSuppressed(rollback); }
             }
             throw failure;
@@ -109,23 +110,35 @@ public final class CaveLiveInventoryBridge implements AutoCloseable{
 
     private Surface readSurface() throws IOException{
         CoreBuild core = surfaceCore.get();
-        if(core == null || core.items == null || core.team.id != team || core.storageCapacity < 1 || content.items().size != names.length){
+        if(core == null || core.items == null || core.team.id != team || core.storageCapacity < 1 ||
+            content.items().size != names.length || core.items.length() != names.length){
             throw new IOException("Surface core unavailable or changed");
         }
-        long itemRevision = core.items.revision();
+        ItemModule module = core.items;
+        long itemRevision = module.revision();
+        int capacity = core.storageCapacity;
         int[] counts = new int[names.length];
         for(int i = 0; i < counts.length; i++){
             if(!names[i].equals(content.item(i).name)) throw new IOException("Surface item registry changed");
-            counts[i] = core.items.get(content.item(i));
+            counts[i] = module.get(content.item(i));
         }
-        if(!valid(counts, core.storageCapacity) || itemRevision != core.items.revision()) throw new IOException("Invalid or changing surface inventory");
-        return new Surface(core, core.storageCapacity, itemRevision, counts);
+        if(!valid(counts, capacity) || core.items != module || core.storageCapacity != capacity || itemRevision != module.revision()){
+            throw new IOException("Invalid or changing surface inventory");
+        }
+        return new Surface(core, module, capacity, itemRevision, counts);
     }
 
     private void assertSurfaceUnchanged(Surface snapshot) throws IOException{
-        if(surfaceCore.get() != snapshot.core || snapshot.core.storageCapacity != snapshot.capacity || snapshot.core.items.revision() != snapshot.revision){
+        if(surfaceCore.get() != snapshot.core || snapshot.core.items != snapshot.module ||
+            snapshot.core.storageCapacity != snapshot.capacity || snapshot.module.revision() != snapshot.revision){
             throw new IOException("Surface core changed while cave was frozen");
         }
+    }
+
+    private static void replaceCounts(ItemModule module, int[] counts){
+        // Preserve a representable aggregate total during intermediate writes.
+        for(int i = 0; i < counts.length; i++) if(counts[i] < module.get(content.item(i))) module.set(content.item(i), counts[i]);
+        for(int i = 0; i < counts.length; i++) if(counts[i] > module.get(content.item(i))) module.set(content.item(i), counts[i]);
     }
 
     /** Refuse underflow, overflow, over-capacity and arithmetic overflow. */
@@ -166,5 +179,5 @@ public final class CaveLiveInventoryBridge implements AutoCloseable{
         if(!closed){ closed = true; child.close(); }
     }
 
-    private record Surface(CoreBuild core, int capacity, long revision, int[] counts){}
+    private record Surface(CoreBuild core, ItemModule module, int capacity, long revision, int[] counts){}
 }
