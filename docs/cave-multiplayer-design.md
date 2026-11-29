@@ -153,8 +153,12 @@ on power loss. It is not wired to save/reload or either server runtime.
 
 The isolated server can now generate its cave without mutating the parent and
 advertise cave content to its connected clients. Its relay can identify TCP and
-UDP frames with the pinned ArcNet implementation, but the real surface listener
-never attaches that relay. There is no player transfer: `CavePortal.configTapped`
+UDP frames with the pinned ArcNet implementation. An opt-in mode of the real
+`ArcNetProvider` can dispatch retained frames to a per-connection route and
+suppress surface broadcasts to that connection. It refuses attachment to an
+unconfirmed/added player or while a surface stream is pending. No gameplay code
+installs the route; that transport API does not handle player ownership, stale
+UDP, a switch back to the surface, or recovery. There is no player transfer: `CavePortal.configTapped`
 still rejects multiplayer, no authoritative source unit is frozen or moved, and
 no destination ownership is committed. The desktop host player cannot simply
 switch `Vars.world` without also replacing the server's surface world. The

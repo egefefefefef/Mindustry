@@ -43,6 +43,8 @@ public class ArcNetProvider implements NetProvider{
     private volatile int playerLimitCache, packetSpamLimit;
     private Ratekeeper clientUdpErrorRate = new Ratekeeper();
     private final boolean loopbackOnly;
+    private final boolean caveRoutingEnabled;
+    private final PacketSerializer localServerDecoder = new PacketSerializer(true);
 
     /** Normal player-hosted and dedicated servers retain the standard public bind. */
     public ArcNetProvider(){
@@ -56,7 +58,17 @@ public class ArcNetProvider implements NetProvider{
      * cave server until an authenticated router and transaction protocol exist.
      */
     public ArcNetProvider(boolean loopbackOnly){
+        this(loopbackOnly, false);
+    }
+
+    /**
+     * Opt in before binding to retain incoming server frames for an isolated
+     * world router. This is not a playable handoff and must not be enabled by
+     * gameplay until ownership, world switch and recovery are coordinated.
+     */
+    public ArcNetProvider(boolean loopbackOnly, boolean caveRoutingEnabled){
         this.loopbackOnly = loopbackOnly;
+        this.caveRoutingEnabled = caveRoutingEnabled;
         ArcNet.errorHandler = e -> {
             if(Log.level == LogLevel.debug){
                 var finalCause = Strings.getFinalCause(e);
@@ -123,7 +135,8 @@ public class ArcNetProvider implements NetProvider{
         });
 
         //include extra 16kb headroom for when the write buffer is full
-        server = new Server(clientReadBufferSize + 16_000, 16384, new PacketSerializer(true));
+        server = new Server(clientReadBufferSize + 16_000, 16384,
+            caveRoutingEnabled ? new PacketSerializer(true, true, true) : new PacketSerializer(true));
         // A private worker must not advertise itself on the LAN.
         if(!loopbackOnly) server.setMulticast(multicastGroup, multicastPort);
         server.setDiscoveryHandler((address, handler) -> {
@@ -168,6 +181,7 @@ public class ArcNetProvider implements NetProvider{
                 c.reason = reason.toString();
 
                 Core.app.post(() -> {
+                    k.routeDisconnected();
                     net.handleServerReceived(k, c);
                     connections.remove(k);
                 });
@@ -184,12 +198,28 @@ public class ArcNetProvider implements NetProvider{
                     return;
                 }
 
-                if(!(object instanceof Packet pack)) return;
+                if(!(object instanceof Packet) && !(object instanceof PacketSerializer.WirePacket)) return;
 
                 Core.app.post(() -> {
                     try{
-                        net.handleServerReceived(k, pack);
+                        if(object instanceof PacketSerializer.WirePacket wire){
+                            var route = k.caveRoute;
+                            if(route != null){
+                                route.receive(wire);
+                            }else{
+                                // Decode only when the frame belongs to the
+                                // surface, on the owning game thread.
+                                net.handleServerReceived(k, localServerDecoder.decode(wire));
+                            }
+                        }else{
+                            net.handleServerReceived(k, (Packet)object);
+                        }
                     }catch(Throwable e){
+                        if(k.caveRoute != null){
+                            Log.err("Closing cave-routed connection due to packet failure: " + k.address, e);
+                            k.connection.close(DcReason.error);
+                            return;
+                        }
                         long time = Time.millis();
                         //only kick due to errors if there are two within a short span of time
                         if(Time.timeSinceMillis(k.lastErrorTime) < 2000){
@@ -349,6 +379,10 @@ public class ArcNetProvider implements NetProvider{
 
     @Override
     public void sendAllServer(Object object, Iterable<NetConnection> connections, boolean reliable){
+        if(caveRoutingEnabled){
+            NetProvider.super.sendAllServer(object, connections, reliable);
+            return;
+        }
         //build up list of underlying arcnet connections for faster bulk transfer
         var cons = writeConnections.get();
         cons.clear();
@@ -369,6 +403,10 @@ public class ArcNetProvider implements NetProvider{
 
     @Override
     public void sendAllServer(Object object, boolean reliable){
+        if(caveRoutingEnabled){
+            NetProvider.super.sendAllServer(object, reliable);
+            return;
+        }
         if(reliable){
             server.sendToAllTCP(object);
         }else{
@@ -378,6 +416,10 @@ public class ArcNetProvider implements NetProvider{
 
     @Override
     public void sendExceptServer(NetConnection except, Object object, boolean reliable){
+        if(caveRoutingEnabled){
+            NetProvider.super.sendExceptServer(except, object, reliable);
+            return;
+        }
         if(!(except instanceof ArcConnection con)){
             NetProvider.super.sendExceptServer(except, object, reliable);
             return;
@@ -423,14 +465,66 @@ public class ArcNetProvider implements NetProvider{
         mainExecutor.submit(server::stop);
     }
 
+    /**
+     * An isolated-world frame sink. Installation is only one transport step:
+     * a caller must quiesce and transactionally move the player first. The
+     * game does not currently install one or enable multiplayer cave travel.
+     */
+    public interface CaveRoute{
+        void receive(PacketSerializer.WirePacket frame) throws IOException;
+        void disconnected();
+    }
+
     public class ArcConnection extends NetConnection{
         public final Connection connection;
+        private final Object routeLock = new Object();
+        private volatile CaveRoute caveRoute;
+        private int surfaceStreams;
 
         long lastErrorTime;
 
         public ArcConnection(String address, Connection connection){
             super(address);
             this.connection = connection;
+        }
+
+        /**
+         * Attach on the surface game thread only, after authentication, player
+         * quiescence and a complete source-world ownership transaction. Refuse
+         * unfinished surface streams so their chunks cannot contaminate the new
+         * world. This operation alone does not move or preserve any entity.
+         * There is deliberately no detach-to-surface operation yet.
+         */
+        public void installCaveRoute(CaveRoute route){
+            synchronized(routeLock){
+                if(!caveRoutingEnabled || route == null || caveRoute != null || !hasConnected || hasDisconnected || kicked ||
+                    player == null || player.isAdded() || !connection.isConnected() || surfaceStreams != 0){
+                    throw new IllegalStateException("Connection is not ready for an isolated-world route");
+                }
+                caveRoute = route;
+            }
+        }
+
+        /** Forward an isolated-world frame only for the route that owns this connection. */
+        public void sendCaveFrame(CaveRoute owner, PacketSerializer.WirePacket frame) throws IOException{
+            synchronized(routeLock){
+                if(owner == null || owner != caveRoute || frame == null || !connection.isConnected()){
+                    throw new IOException("Cave route is no longer active");
+                }
+                int sent = frame.reliable() ? connection.sendTCP(frame) : connection.sendUDP(frame);
+                if(sent <= 0) throw new IOException("Failed to send isolated-world frame");
+            }
+        }
+
+        private void routeDisconnected(){
+            CaveRoute route;
+            synchronized(routeLock){
+                route = caveRoute;
+                caveRoute = null;
+            }
+            if(route != null){
+                try{ route.disconnected(); }catch(Throwable error){ Log.err(error); }
+            }
         }
 
         @Override
@@ -451,38 +545,74 @@ public class ArcNetProvider implements NetProvider{
 
         @Override
         public void sendStream(Streamable stream){
-            //listeners are processed in the order they're added and each reads into the buffer greedily before the next gets a turn, so concurrent streams are sent in FIFO order
-            connection.addListener(new InputStreamSender(stream.stream, 1024){
-                int id;
-
-                @Override
-                protected void start(){
-                    //send an object so the receiving side knows how to handle the following chunks
-                    StreamBegin begin = new StreamBegin();
-                    begin.total = stream.stream.available();
-                    begin.type = Net.getPacketId(stream);
-                    connection.sendTCP(begin);
-                    id = begin.id;
+            synchronized(routeLock){
+                if(caveRoute != null) return;
+                if(!caveRoutingEnabled){
+                    // Preserve the normal provider's existing stream behavior.
+                    connection.addListener(new InputStreamSender(stream.stream, 1024){
+                        int id;
+                        @Override protected void start(){
+                            StreamBegin begin = new StreamBegin();
+                            begin.total = stream.stream.available();
+                            begin.type = Net.getPacketId(stream);
+                            connection.sendTCP(begin);
+                            id = begin.id;
+                        }
+                        @Override protected Object next(byte[] bytes){
+                            StreamChunk chunk = new StreamChunk();
+                            chunk.id = id;
+                            chunk.data = bytes;
+                            return chunk;
+                        }
+                    });
+                    return;
                 }
-
-                @Override
-                protected Object next(byte[] bytes){
-                    StreamChunk chunk = new StreamChunk();
-                    chunk.id = id;
-                    chunk.data = bytes;
-                    return chunk; //wrap the byte[] with an object so the receiving side knows how to handle it.
+                surfaceStreams++;
+                try{
+                    connection.addListener(new TcpIdleSender(){
+                        final byte[] buffer = new byte[1024];
+                        int id;
+                        boolean finished;
+                        @Override protected void start(){
+                            StreamBegin begin = new StreamBegin();
+                            begin.total = stream.stream.available();
+                            begin.type = Net.getPacketId(stream);
+                            connection.sendTCP(begin);
+                            id = begin.id;
+                        }
+                        @Override protected Object next(){
+                            int length = stream.stream.read(buffer, 0, buffer.length);
+                            if(length < 0){
+                                // This occurs only on the invocation *after*
+                                // the last chunk was handed to sendTCP.
+                                synchronized(routeLock){
+                                    if(!finished){ finished = true; surfaceStreams--; }
+                                }
+                                return null;
+                            }
+                            StreamChunk chunk = new StreamChunk();
+                            chunk.id = id;
+                            chunk.data = length == buffer.length ? buffer : java.util.Arrays.copyOf(buffer, length);
+                            return chunk;
+                        }
+                    });
+                }catch(RuntimeException error){
+                    surfaceStreams--;
+                    throw error;
                 }
-            });
+            }
         }
 
         @Override
         public void send(Object object, boolean reliable){
             try{
-                if(connection.isConnected()){
-                    if(reliable){
-                        connection.sendTCP(object);
-                    }else{
-                        connection.sendUDP(object);
+                synchronized(routeLock){
+                    if(caveRoute == null && connection.isConnected()){
+                        if(reliable){
+                            connection.sendTCP(object);
+                        }else{
+                            connection.sendUDP(object);
+                        }
                     }
                 }
             }catch(Exception e){
@@ -543,6 +673,14 @@ public class ArcNetProvider implements NetProvider{
                 if(reliable == null) throw new IllegalStateException("Transport was not tracked for this frame");
                 return reliable;
             }
+        }
+
+        /** Decode a retained frame for the owning endpoint without modifying it. */
+        public Packet decode(WirePacket wire){
+            if(retainWirePackets || receivingServer == null || wire == null) throw new IllegalStateException("A fixed non-relay decoder is required");
+            Object decoded = read(ByteBuffer.wrap(wire.bytes));
+            if(!(decoded instanceof Packet packet)) throw new IllegalArgumentException("Invalid application frame");
+            return packet;
         }
 
         //for debugging total read/write speeds

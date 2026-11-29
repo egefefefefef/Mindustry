@@ -65,6 +65,9 @@ class CaveLoopbackNetworkTests{
         var received = (SendChatMessageCallPacket)result;
         received.handled();
         assertEquals(message.message, received.message);
+        var decoded = (SendChatMessageCallPacket)destination.decode((ArcNetProvider.PacketSerializer.WirePacket)retained);
+        decoded.handled();
+        assertEquals(message.message, decoded.message, "Unrouted frames decode in the owning server world");
         assertThrows(RuntimeException.class, () -> destination.write(ByteBuffer.allocate(4096), retained),
             "Client-to-server call cannot be sent toward a client");
 
