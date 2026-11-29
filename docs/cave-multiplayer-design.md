@@ -91,7 +91,17 @@ counts and capture the updated snapshot. Tests verify ticks stop, a disconnect
 waits until resume, and updated counts survive loading a new child. These are not
 a two-world transaction: the caller still has to freeze the surface, reconcile
 inventory and player locations, handle failure and atomically persist both worlds.
-The child snapshot by itself is not a paired save and must not be published as one. Integration tests run the child alongside a separate surface world and
+The child snapshot by itself is not a paired save and must not be published as one.
+
+`CaveLiveInventoryBridge` is an uninstalled single-team experiment: it freezes
+one child, checks core identities/revisions, merges both inventories relative to
+an initial shared baseline, rejects negative or over-capacity results, and writes
+an atomic paired checkpoint. A process test verifies both world snapshots and
+fail-closed double-spend detection. **This merge does not prove that gameplay
+operations across the two worlds have a valid serial order**, and failures require
+stopping both worlds and recovering the last checkpoint. Complete player/unit
+state, crash recovery, directory-entry durability and multiple teams are also
+unresolved. Never use the bridge to enable multiplayer gameplay. Integration tests run the child alongside a separate surface world and
 use ArcNet clients to check admission, revocation and replay rejection. A test-only
 external ArcNet listener forwards one real client's frames through `CaveRelayLink`
 to the cave process and forwards the world stream back; another client connects

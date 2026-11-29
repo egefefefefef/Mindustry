@@ -281,6 +281,9 @@ public final class CaveNetworkClient implements AutoCloseable{
         }
     }
 
+    /** Immediately discard the child after an uncommitted cross-world operation fails. */
+    public void discard(){ abort(); }
+
     private void abort(){
         closed = true;
         Future<?> pending = inFlight;

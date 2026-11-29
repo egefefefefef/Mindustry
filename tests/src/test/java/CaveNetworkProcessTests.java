@@ -16,6 +16,8 @@ import mindustry.game.caves.CaveWorldTransfer;
 import mindustry.game.caves.CaveNetworkClient;
 import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.game.caves.CaveRelayLink;
+import mindustry.game.caves.CaveLiveInventoryBridge;
+import mindustry.game.caves.CaveNetworkCheckpoint;
 import mindustry.gen.ConnectConfirmCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -32,6 +34,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -259,6 +262,81 @@ class CaveNetworkProcessTests{
             throw new IllegalStateException("Cave control client test failed. Child log: " + childLog, failure);
         }finally{
             if(replay != null) replay.stop();
+            Core.settings.put("experimental-caves", previous);
+        }
+    }
+
+    @Test void reconcilesBothRealWorldsAndFailsClosedOnDoubleSpend() throws Exception{
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        Path log = directory.resolve("bridge-child.log");
+        try{
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            Core.settings.put("experimental-caves", true);
+            Team.sharded.core().items.clear();
+            Team.sharded.core().items.set(mindustry.content.Items.copper, 100);
+            CaveWorldTransfer.createCave(45678);
+            Path snapshot = directory.resolve("bridge-cave.msav");
+            Files.write(snapshot, CaveSaveStore.instance.captureWorld());
+            CaveWorldTransfer.travel();
+            InetAddress localhost = InetAddress.getByName("127.0.0.1");
+            int port;
+            try(var tcp = new ServerSocket(0, 1, localhost)){
+                port = tcp.getLocalPort();
+                try(var udp = new DatagramSocket(new InetSocketAddress(localhost, port))){ assertEquals(port, udp.getLocalPort()); }
+            }
+            String classpath = System.getProperty("cave.worker.test.classpath");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                snapshot.toString(), directory.resolve("bridge-data").toString(), String.valueOf(port));
+            String[] names = new String[content.items().size];
+            for(var item : content.items()) names[item.id] = item.name;
+            int copper = mindustry.content.Items.copper.id;
+            Path checkpoint = directory.resolve("pair.checkpoint");
+            try(var control = CaveNetworkClient.launch(command, log, snapshot, port, 30000);
+                var bridge = new CaveLiveInventoryBridge(control, Team.sharded::core, Team.sharded.id, 0)){
+                // Independently simulate a surface withdrawal and cave deposit.
+                Team.sharded.core().items.set(mindustry.content.Items.copper, 90);
+                var barrier = control.freeze();
+                var cave = control.inventory(barrier, Team.sharded.id, names);
+                int[] counts = cave.counts(); counts[copper] = 107;
+                control.replaceInventory(barrier, cave, counts);
+                control.resume(barrier);
+                bridge.checkpoint(checkpoint, Map.of());
+                assertEquals(97, Team.sharded.core().items.get(mindustry.content.Items.copper));
+                var after = control.freeze();
+                assertEquals(97, control.inventory(after, Team.sharded.id, names).counts()[copper]);
+                control.resume(after);
+                var saved = CaveNetworkCheckpoint.read(checkpoint);
+                assertEquals(1, saved.revision());
+                byte[] published = Files.readAllBytes(checkpoint);
+
+                // Both worlds spend the same 97 items; an invalid negative merge
+                // must discard the worker without replacing the last good pair.
+                Team.sharded.core().items.set(mindustry.content.Items.copper, 0);
+                var conflicting = control.freeze();
+                var before = control.inventory(conflicting, Team.sharded.id, names);
+                counts = before.counts(); counts[copper] = 0;
+                control.replaceInventory(conflicting, before, counts);
+                control.resume(conflicting);
+                assertThrows(IOException.class, () -> bridge.checkpoint(checkpoint, Map.of()));
+                assertTrue(bridge.failed());
+                assertArrayEquals(published, Files.readAllBytes(checkpoint));
+                assertThrows(IOException.class, control::status);
+
+                mindustry.io.SaveIO.load(new java.util.zip.InflaterInputStream(new ByteArrayInputStream(saved.surface())), world.context);
+                assertFalse(state.rules.caveInterior);
+                assertEquals(97, Team.sharded.core().items.get(mindustry.content.Items.copper));
+                mindustry.io.SaveIO.load(new java.util.zip.InflaterInputStream(new ByteArrayInputStream(saved.cave())), world.context);
+                assertTrue(state.rules.caveInterior);
+                assertEquals(97, Team.sharded.core().items.get(mindustry.content.Items.copper));
+            }
+        }catch(Throwable failure){
+            String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
+            throw new IllegalStateException("Cave inventory bridge test failed. Child log: " + childLog, failure);
+        }finally{
             Core.settings.put("experimental-caves", previous);
         }
     }
