@@ -134,9 +134,17 @@ class CaveNetworkProcessTests{
             rejected = connect(port, token1, "Replay", null, new Rejection(rejectedClosed, unexpectedWorld));
             assertTrue(rejectedClosed.await(20, TimeUnit.SECONDS), "Replayed token must be rejected");
             assertFalse(unexpectedWorld.get(), "Rejected client must not receive the cave world");
+            Frozen frozen = freeze(out, in, reads);
+            assertTrue(mindustry.io.SaveIO.getMeta(new DataInputStream(new java.util.zip.InflaterInputStream(
+                new ByteArrayInputStream(frozen.snapshot())))).rules.caveInterior);
+            double frozenTick = tick(out, in, reads);
             first.close();
             assertTrue(firstClosed.await(5, TimeUnit.SECONDS));
             assertTrue(first.link.isClosed());
+            Thread.sleep(250);
+            assertEquals(frozenTick, tick(out, in, reads), "Frozen cave must not advance");
+            assertEquals(2, players(out, in, reads), "Network disconnect must be held behind the cave barrier");
+            resume(out, in, reads, frozen.token());
             CaveRelayLink closedLink = first.link;
             assertThrows(IOException.class, () -> closedLink.send(captureClientFrame(new ConnectConfirmCallPacket()), true));
             closedLink.close(); // idempotent
@@ -198,6 +206,14 @@ class CaveNetworkProcessTests{
                 byte[] snapshotData = control.snapshot();
                 assertTrue(mindustry.io.SaveIO.getMeta(new DataInputStream(new java.util.zip.InflaterInputStream(
                     new ByteArrayInputStream(snapshotData)))).rules.caveInterior);
+                var barrier = control.freeze();
+                assertTrue(barrier.snapshot().length > 0);
+                double frozenTick = control.status().tick();
+                Thread.sleep(100);
+                assertEquals(frozenTick, control.status().tick());
+                assertThrows(IllegalStateException.class, control::freeze);
+                control.resume(barrier);
+                assertThrows(IllegalArgumentException.class, () -> control.resume(barrier));
                 String token = control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.sharded.id, "Player", "en", 0xff00ffff, false), 30000);
                 control.revoke("player");
                 var disconnected = new CountDownLatch(1);
@@ -353,9 +369,29 @@ class CaveNetworkProcessTests{
         return players;
     }
 
+    private record Frozen(long token, byte[] snapshot){}
+
+    private static Frozen freeze(DataOutputStream out, DataInputStream in, ExecutorService reads) throws Exception{
+        out.writeByte(CaveNetworkService.freeze); out.flush();
+        assertEquals(CaveNetworkService.freeze, read(reads, in::readUnsignedByte));
+        long token = read(reads, in::readLong);
+        assertTrue(token > 0);
+        return new Frozen(token, readSnapshot(in, reads));
+    }
+
+    private static void resume(DataOutputStream out, DataInputStream in, ExecutorService reads, long token) throws Exception{
+        out.writeByte(CaveNetworkService.resume); out.writeLong(token); out.flush();
+        assertEquals(CaveNetworkService.resume, read(reads, in::readUnsignedByte));
+        assertEquals(token, read(reads, in::readLong));
+    }
+
     private static byte[] snapshot(DataOutputStream out, DataInputStream in, ExecutorService reads) throws Exception{
         out.writeByte(CaveNetworkService.snapshot); out.flush();
         assertEquals(CaveNetworkService.snapshot, read(reads, in::readUnsignedByte));
+        return readSnapshot(in, reads);
+    }
+
+    private static byte[] readSnapshot(DataInputStream in, ExecutorService reads) throws Exception{
         int length = read(reads, in::readInt);
         assertTrue(length > 0 && length <= mindustry.game.caves.CaveArchive.maxSnapshotBytes);
         byte[] digest = new byte[32], data = new byte[length];

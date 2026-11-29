@@ -2,7 +2,6 @@ package mindustry.server;
 
 import arc.ApplicationListener;
 import arc.Core;
-import arc.backend.headless.HeadlessApplication;
 import mindustry.content.CaveContent;
 import mindustry.core.GameState.State;
 import mindustry.game.Team;
@@ -34,6 +33,7 @@ public final class CaveNetworkService{
     public static final int magic = CaveNetworkProtocol.magic, version = CaveNetworkProtocol.version;
     public static final int status = CaveNetworkProtocol.status, issue = CaveNetworkProtocol.issue;
     public static final int revoke = CaveNetworkProtocol.revoke, quit = CaveNetworkProtocol.quit, snapshot = CaveNetworkProtocol.snapshot;
+    public static final int freeze = CaveNetworkProtocol.freeze, resume = CaveNetworkProtocol.resume;
     private static final long requestTimeout = 10;
 
     private CaveNetworkService(){}
@@ -54,7 +54,7 @@ public final class CaveNetworkService{
             }
             byte[] expectedHash = CaveSimulationExchange.digest(input);
             var tickets = new CaveAdmissionTickets();
-            new HeadlessApplication(new ApplicationListener(){
+            new CaveBarrierApplication(new ApplicationListener(){
                 @Override public void init(){
                     try{
                         CaveSimulationWorker.initializeWorld(input, data, new Net(new ArcNetProvider(true)));
@@ -81,6 +81,7 @@ public final class CaveNetworkService{
                 }
 
                 @Override public void update(){
+                    if(((CaveBarrierApplication)Core.app).frozen()) return;
                     asyncCore.begin();
                     logic.update();
                     netServer.update();
@@ -98,6 +99,7 @@ public final class CaveNetworkService{
     }
 
     private static void serve(DataInputStream in, DataOutputStream out, CaveAdmissionTickets tickets){
+        long nextBarrier = 1, activeBarrier = 0;
         try{
             while(true){
                 int command = in.read();
@@ -118,6 +120,23 @@ public final class CaveNetworkService{
                     });
                     out.writeByte(snapshot); out.writeInt(data.length);
                     out.write(CaveSimulationExchange.digest(data)); out.write(data); out.flush();
+                }else if(command == freeze){
+                    if(activeBarrier != 0 || nextBarrier == Long.MAX_VALUE) throw new IOException("Invalid cave freeze request");
+                    long barrier = nextBarrier++;
+                    byte[] data = onMain(() -> {
+                        ((CaveBarrierApplication)Core.app).freeze();
+                        asyncCore.awaitWorldTasks();
+                        return CaveSaveStore.instance.captureWorld();
+                    });
+                    activeBarrier = barrier;
+                    out.writeByte(freeze); out.writeLong(barrier); out.writeInt(data.length);
+                    out.write(CaveSimulationExchange.digest(data)); out.write(data); out.flush();
+                }else if(command == resume){
+                    long barrier = in.readLong();
+                    if(activeBarrier == 0 || barrier != activeBarrier) throw new IOException("Invalid cave barrier token");
+                    onMain(() -> { ((CaveBarrierApplication)Core.app).resume(); return null; });
+                    activeBarrier = 0;
+                    out.writeByte(resume); out.writeLong(barrier); out.flush();
                 }else if(command == issue){
                     String player = in.readUTF(), usid = in.readUTF();
                     int team = in.readInt();
@@ -151,7 +170,7 @@ public final class CaveNetworkService{
 
     private static <T> T onMain(Supplier<T> action) throws Exception{
         var result = new CompletableFuture<T>();
-        Core.app.post(() -> {
+        ((CaveBarrierApplication)Core.app).postControl(() -> {
             try{ result.complete(action.get()); }
             catch(Throwable failure){ result.completeExceptionally(failure); }
         });

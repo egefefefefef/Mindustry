@@ -20,6 +20,7 @@ public final class CaveNetworkClient implements AutoCloseable{
     private final long timeoutMillis;
     private volatile boolean closed;
     private volatile Future<?> inFlight;
+    private FrozenSnapshot frozen;
 
     private CaveNetworkClient(Process process, long timeoutMillis){
         this.process = process;
@@ -82,13 +83,60 @@ public final class CaveNetworkClient implements AutoCloseable{
         return call(() -> {
             output.writeByte(CaveNetworkProtocol.snapshot); output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.snapshot) throw new IOException("Invalid cave snapshot response");
-            int length = input.readInt();
-            if(length < 1 || length > CaveArchive.maxSnapshotBytes) throw new IOException("Invalid cave snapshot size");
-            byte[] expected = new byte[32], data = new byte[length];
-            input.readFully(expected); input.readFully(data);
-            if(!MessageDigest.isEqual(expected, CaveSimulationExchange.digest(data))) throw new IOException("Cave snapshot checksum mismatch");
-            return data;
+            return readSnapshot();
         });
+    }
+
+    /** An opaque, single-use barrier and its frozen child snapshot. */
+    public static final class FrozenSnapshot{
+        private final CaveNetworkClient owner;
+        private final long token;
+        private final byte[] snapshot;
+        private FrozenSnapshot(CaveNetworkClient owner, long token, byte[] snapshot){
+            this.owner = owner; this.token = token; this.snapshot = snapshot;
+        }
+        public byte[] snapshot(){ return snapshot.clone(); }
+    }
+
+    /**
+     * Pause the child and hold its posted game tasks until resume. This is only
+     * one side of a save barrier: the parent must independently stop surface
+     * changes, reconcile shared inventories and transfers, and atomically save
+     * both worlds. Until then the result must not be used as a paired save.
+     */
+    public synchronized FrozenSnapshot freeze() throws IOException{
+        if(frozen != null) throw new IllegalStateException("Cave server is already frozen");
+        FrozenSnapshot result = call(() -> {
+            output.writeByte(CaveNetworkProtocol.freeze); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.freeze) throw new IOException("Invalid cave freeze response");
+            long token = input.readLong();
+            if(token < 1) throw new IOException("Invalid cave barrier token");
+            return new FrozenSnapshot(this, token, readSnapshot());
+        });
+        frozen = result;
+        return result;
+    }
+
+    /** Resume exactly the barrier returned by this client; reject stale/foreign barriers locally. */
+    public synchronized void resume(FrozenSnapshot barrier) throws IOException{
+        if(barrier == null || barrier.owner != this || barrier != frozen) throw new IllegalArgumentException("Invalid cave barrier");
+        call(() -> {
+            output.writeByte(CaveNetworkProtocol.resume); output.writeLong(barrier.token); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.resume || input.readLong() != barrier.token){
+                throw new IOException("Invalid cave resume response");
+            }
+            return null;
+        });
+        frozen = null;
+    }
+
+    private byte[] readSnapshot() throws IOException{
+        int length = input.readInt();
+        if(length < 1 || length > CaveArchive.maxSnapshotBytes) throw new IOException("Invalid cave snapshot size");
+        byte[] expected = new byte[32], data = new byte[length];
+        input.readFully(expected); input.readFully(data);
+        if(!MessageDigest.isEqual(expected, CaveSimulationExchange.digest(data))) throw new IOException("Cave snapshot checksum mismatch");
+        return data;
     }
 
     /**
