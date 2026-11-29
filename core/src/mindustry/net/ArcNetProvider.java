@@ -505,10 +505,14 @@ public class ArcNetProvider implements NetProvider{
         // A relay can contain both server and client endpoints in one JVM. The
         // packet direction must follow the endpoint, not the global net mode.
         private final Boolean receivingServer;
-        private final boolean retainWirePackets;
+        private final boolean retainWirePackets, trackTransport;
+        // ArcNet's pinned implementation keeps a distinct read buffer for each
+        // TCP connection and one for UDP. Registration identifies the buffer.
+        // This is only used by the opt-in relay, never by ordinary networking.
+        private ByteBuffer registeredTransportBuffer;
 
         /** Legacy behavior for callers without a fixed endpoint direction. */
-        public PacketSerializer(){ receivingServer = null; retainWirePackets = false; }
+        public PacketSerializer(){ receivingServer = null; retainWirePackets = false; trackTransport = false; }
         public PacketSerializer(boolean receivingServer){ this(receivingServer, false); }
 
         /**
@@ -517,15 +521,28 @@ public class ArcNetProvider implements NetProvider{
          * This does not implement routing, authentication or transport ordering.
          */
         public PacketSerializer(boolean receivingServer, boolean retainWirePackets){
+            this(receivingServer, retainWirePackets, false);
+        }
+
+        /** Track the receive transport using the pinned ArcNet registration sequence. */
+        public PacketSerializer(boolean receivingServer, boolean retainWirePackets, boolean trackTransport){
+            if(trackTransport && !retainWirePackets) throw new IllegalArgumentException("Transport tracking requires relay frames");
             this.receivingServer = receivingServer;
             this.retainWirePackets = retainWirePackets;
+            this.trackTransport = trackTransport;
         }
 
         /** Immutable application wire frame, created only by relay-mode reads. */
         public static final class WirePacket{
             private final byte[] bytes;
-            private WirePacket(byte[] bytes){ this.bytes = bytes; }
+            private final Boolean reliable;
+            private WirePacket(byte[] bytes, Boolean reliable){ this.bytes = bytes; this.reliable = reliable; }
             public int size(){ return bytes.length; }
+            /** Whether the original frame used TCP. Only available with transport tracking. */
+            public boolean reliable(){
+                if(reliable == null) throw new IllegalStateException("Transport was not tracked for this frame");
+                return reliable;
+            }
         }
 
         //for debugging total read/write speeds
@@ -557,7 +574,14 @@ public class ArcNetProvider implements NetProvider{
 
             byte id = byteBuffer.get();
             if(id == -2){
-                return readFramework(byteBuffer);
+                FrameworkMessage message = readFramework(byteBuffer);
+                if(trackTransport && (receivingServer ? message instanceof RegisterUDP : message instanceof RegisterTCP)){
+                    if(registeredTransportBuffer != null && registeredTransportBuffer != byteBuffer){
+                        throw new RuntimeException("ArcNet transport registration buffer changed");
+                    }
+                    registeredTransportBuffer = byteBuffer;
+                }
+                return message;
             }else{
                 //read length int, followed by compressed lz4 data
                 Packet packet = Net.newPacket(id);
@@ -580,7 +604,15 @@ public class ArcNetProvider implements NetProvider{
                     bytes[2] = (byte)length;
                     bytes[3] = (byte)compression;
                     byteBuffer.get(bytes, 4, payload);
-                    return new WirePacket(bytes);
+                    Boolean reliable = null;
+                    if(trackTransport){
+                        if(registeredTransportBuffer == null) throw new RuntimeException("Application frame before ArcNet transport registration");
+                        // Server tracks its single UDP read buffer; client tracks
+                        // its TCP read buffer. All other read buffers are the
+                        // opposite transport for this fixed ArcNet revision.
+                        reliable = receivingServer ? byteBuffer != registeredTransportBuffer : byteBuffer == registeredTransportBuffer;
+                    }
+                    return new WirePacket(bytes, reliable);
                 }
                 var buffer = decompressBuffer.get();
                 int length = byteBuffer.getShort() & 0xffff;

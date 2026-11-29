@@ -586,7 +586,7 @@ class CaveNetworkProcessTests{
 
     /** Test-only external listener: not wired to the real surface server. */
     private static final class RelayHarness implements AutoCloseable{
-        final Server listener = new Server(45000, 25000, new ArcNetProvider.PacketSerializer(true, true));
+        final Server listener = new Server(45000, 25000, new ArcNetProvider.PacketSerializer(true, true, true));
         final Client external = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
         final AtomicReference<CaveRelayLink> route = new AtomicReference<>();
         final AtomicBoolean stopped = new AtomicBoolean();
@@ -609,7 +609,7 @@ class CaveNetworkProcessTests{
                     @Override public void received(Connection con, Object object){
                         CaveRelayLink link = harness.route.get();
                         if(object instanceof ArcNetProvider.PacketSerializer.WirePacket wire && link != null){
-                            try{ link.send(wire, true); }catch(IOException failure){ con.close(DcReason.error); }
+                            try{ link.send(wire); }catch(IOException failure){ con.close(DcReason.error); }
                         }
                     }
                 });
@@ -634,7 +634,8 @@ class CaveNetworkProcessTests{
                 packet.usid = "original session is not a cave ticket";
                 packet.uuid = Base64.getEncoder().encodeToString(new byte[8]);
                 harness.link = CaveRelayLink.open(childPort, 10000, token, packet, wire -> {
-                    if(connection.get().sendTCP(wire) <= 0) throw new IllegalStateException("External connection closed");
+                    int sent = wire.reliable() ? connection.get().sendTCP(wire) : connection.get().sendUDP(wire);
+                    if(sent <= 0) throw new IllegalStateException("External connection closed");
                 }, closed::countDown);
                 harness.route.set(harness.link);
                 assertEquals("original session is not a cave ticket", packet.usid, "Do not mutate the source handshake");

@@ -82,11 +82,15 @@ wrong world, verifies packet direction and envelope bounds, and leaves framework
 messages local to each ArcNet connection. `CaveRelayLink` implements a bounded,
 per-player loopback leg with a private handshake, fail-closed bounded queue and
 idempotent close notification; it is not attached to gameplay. A fault-injection
-test stalls its receiver and verifies that queue overflow closes the connection. ArcNet does not report the
-original protocol to its receive listener, so child-to-parent UDP/TCP reliability
-cannot currently be preserved by this link. A complete router still must manage
-authenticated handoffs, ordering, congestion, transport semantics, and boundaries
-between old and new worlds.
+test stalls its receiver and verifies that queue overflow closes the connection.
+ArcNet does not report the original protocol to its receive listener. The opt-in
+relay serializer now identifies the pinned ArcNet revision's distinct TCP/UDP
+read buffers from registration messages, and supplies a transport flag with each
+frame. The relay must forward using this flag; untracked frames cannot request it.
+This depends on ArcNet internals and must be revalidated if that dependency changes.
+It does not establish ordering across transports or a safe switch boundary. A
+complete router still must manage authenticated handoffs, ordering, congestion,
+and boundaries between old and new worlds.
 
 `CaveNetworkClient` provides bounded parent-side pipe calls, checks the child's
 snapshot hash, protocol and port, and discards the process on timeout or protocol

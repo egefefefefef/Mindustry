@@ -20,10 +20,10 @@ import java.util.function.Consumer;
  * caller must prevent simultaneous world ownership, supply trusted handshake
  * data, revoke tickets on failure and implement safe client/world handoff.
  *
- * ArcNet does not currently report whether an incoming application packet used
- * TCP or UDP. This prototype delivers all child-to-parent frames to the sink in
- * arrival order without claiming their original reliability; callers must not
- * use it in gameplay until transport semantics and ordering are resolved.
+ * Frames carry the transport observed by the opt-in serializer, based on the
+ * pinned ArcNet implementation's registration buffers. The caller must forward
+ * them using that same transport. This is not sufficient to implement a world
+ * handoff: cross-transport boundaries, ownership and recovery are unresolved.
  */
 public final class CaveRelayLink implements AutoCloseable{
     private static final int maxQueuedFrames = 256;
@@ -39,7 +39,7 @@ public final class CaveRelayLink implements AutoCloseable{
         this.onClosed = onClosed;
         // Arc Client.run resets its own shutdown flag at entry. Use this
         // link's monotonic close flag instead, including early-close races.
-        client = new Client(16384, 25000, new PacketSerializer(false, true)){
+        client = new Client(16384, 25000, new PacketSerializer(false, true, true)){
             @Override public void run(){
                 while(!closed.get()){
                     try{ update(250); }
@@ -94,7 +94,13 @@ public final class CaveRelayLink implements AutoCloseable{
         }
     }
 
-    /** Forward a previously captured client application frame to the cave. */
+    /** Forward a tracked client frame using its original transport. */
+    public void send(WirePacket packet) throws IOException{
+        if(packet == null) throw new IllegalArgumentException("Missing relay packet");
+        send(packet, packet.reliable());
+    }
+
+    /** Forward a frame with an explicitly supplied transport. */
     public void send(WirePacket packet, boolean reliable) throws IOException{
         if(packet == null) throw new IllegalArgumentException("Missing relay packet");
         if(closed.get()) throw new IOException("Cave relay is closed");
