@@ -137,6 +137,9 @@ public class NetServer implements ApplicationListener{
     public long snapshotSyncTime;
     private @Nullable CaveAdmissionTickets caveAdmission;
 
+    /** True only after the isolated cave admission gate has been configured. */
+    public boolean hasCaveAdmission(){ return caveAdmission != null; }
+
     /**
      * Require single-use tickets on an isolated cave server. Configure exactly
      * once before listening. This gate is only one part of a future private

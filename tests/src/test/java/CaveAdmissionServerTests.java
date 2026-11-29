@@ -1,5 +1,7 @@
 import arc.struct.Seq;
 import mindustry.core.GameState.State;
+import arc.Core;
+import mindustry.content.CaveContent;
 import mindustry.core.NetServer;
 import mindustry.game.Team;
 import mindustry.game.caves.CaveAdmissionTickets;
@@ -81,6 +83,41 @@ class CaveAdmissionServerTests{
             assertNull(replay.player);
             assertEquals(0, replay.worlds);
         }finally{
+            net = oldNet;
+            netServer = oldServer;
+        }
+    }
+
+    @Test void caveContentIsAvailableOnlyToTheGatedIsolatedServer() throws Exception{
+        var oldNet = net;
+        var oldServer = netServer;
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        try(var tickets = new CaveAdmissionTickets()){
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            state.rules.caveInterior = true;
+            Core.settings.put("experimental-caves", true);
+            net = new Net(new ArcNetProvider(true));
+            netServer = new NetServer();
+            var active = Net.class.getDeclaredField("active");
+            var server = Net.class.getDeclaredField("server");
+            active.setAccessible(true); server.setAccessible(true);
+            active.setBoolean(net, true); server.setBoolean(net, true);
+            assertFalse(CaveContent.available(), "An ungated loopback server is not trusted");
+            active.setBoolean(net, false);
+            netServer.requireCaveAdmission(tickets);
+            active.setBoolean(net, true);
+            assertTrue(CaveContent.available());
+            assertFalse(CaveContent.ruby.isHidden());
+            state.rules.caveInterior = false;
+            assertFalse(CaveContent.available(), "The surface multiplayer guard must remain in force");
+            state.rules.caveInterior = true;
+            state.rules.caves = false;
+            assertFalse(CaveContent.available());
+        }finally{
+            Core.settings.put("experimental-caves", previous);
             net = oldNet;
             netServer = oldServer;
         }

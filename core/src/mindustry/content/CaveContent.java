@@ -23,9 +23,12 @@ public final class CaveContent{
 
     private CaveContent(){}
 
-    /** Both switches are required. This content must never be usable in campaign or multiplayer. */
+    /** Local custom caves and the explicitly gated isolated cave worker only. */
     public static boolean available(){
-        return WeatherCycle.localGame() && !state.isCampaign() && state.rules.caves &&
+        boolean isolatedWorker = state != null && state.isGame() && !state.isEditor() && state.rules.caveInterior &&
+            headless && net != null && net.active() && net.server() && net.isLoopbackOnly() &&
+            netServer != null && netServer.hasCaveAdmission();
+        return (WeatherCycle.localGame() || isolatedWorker) && !state.isCampaign() && state.rules.caves &&
             Core.settings != null && Core.settings.getBool("experimental-caves", false);
     }
 

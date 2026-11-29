@@ -75,7 +75,7 @@ public final class CaveNetworkClient implements AutoCloseable{
         return freeze();
     }
 
-    public record Status(double tick, int players, int weather){}
+    public record Status(double tick, int players, int weather, boolean caveContentAvailable){}
 
     /** Return a point-in-time status from the child game thread. */
     public synchronized Status status() throws IOException{
@@ -83,10 +83,11 @@ public final class CaveNetworkClient implements AutoCloseable{
             output.writeByte(CaveNetworkProtocol.status); output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.status) throw new IOException("Invalid cave status response");
             double tick = input.readDouble(); int players = input.readInt(), weather = input.readInt();
+            boolean caveContentAvailable = input.readBoolean();
             if(!Double.isFinite(tick) || tick < 0 || players < 0 || players > 100_000 || weather < 0 || weather > 100_000){
                 throw new IOException("Invalid cave status");
             }
-            return new Status(tick, players, weather);
+            return new Status(tick, players, weather, caveContentAvailable);
         });
     }
 

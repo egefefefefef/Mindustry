@@ -117,9 +117,9 @@ public final class CaveNetworkService{
                     out.writeByte(quit); out.flush();
                     break;
                 }else if(command == status){
-                    double[] snapshot = onMain(() -> new double[]{state.tick, mindustry.gen.Groups.player.size(), mindustry.gen.Groups.weather.size()});
+                    double[] snapshot = onMain(() -> new double[]{state.tick, mindustry.gen.Groups.player.size(), mindustry.gen.Groups.weather.size(), CaveContent.available() ? 1 : 0});
                     out.writeByte(status); out.writeDouble(snapshot[0]);
-                    out.writeInt((int)snapshot[1]); out.writeInt((int)snapshot[2]); out.flush();
+                    out.writeInt((int)snapshot[1]); out.writeInt((int)snapshot[2]); out.writeBoolean(snapshot[3] != 0); out.flush();
                 }else if(command == snapshot){
                     // This captures the child at a single game-thread boundary.
                     // It is NOT a consistent paired save with the surface.

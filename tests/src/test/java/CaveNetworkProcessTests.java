@@ -208,6 +208,7 @@ class CaveNetworkProcessTests{
                 assertTrue(control.status().tick() >= 0);
                 assertEquals(0, control.status().players());
                 assertEquals(0, control.status().weather());
+                assertTrue(control.status().caveContentAvailable(), "Private cave server must enable cave content");
                 byte[] snapshotData = control.snapshot();
                 assertTrue(mindustry.io.SaveIO.getMeta(new DataInputStream(new java.util.zip.InflaterInputStream(
                     new ByteArrayInputStream(snapshotData)))).rules.caveInterior);
@@ -611,6 +612,7 @@ class CaveNetworkProcessTests{
         double tick = read(reads, in::readDouble);
         read(reads, in::readInt); // connected player count
         assertEquals(0, read(reads, in::readInt), "Cave must not create weather");
+        assertTrue(read(reads, in::readBoolean), "Cave worker must expose cave content");
         return tick;
     }
 
@@ -620,6 +622,7 @@ class CaveNetworkProcessTests{
         read(reads, in::readDouble);
         int players = read(reads, in::readInt);
         assertEquals(0, read(reads, in::readInt), "Cave must not create weather");
+        assertTrue(read(reads, in::readBoolean), "Cave worker must expose cave content");
         return players;
     }
 

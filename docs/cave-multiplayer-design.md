@@ -63,7 +63,9 @@ the private listener until the complete integration is tested.
 integration work. It loads an unpaired cave snapshot, advances the real world in
 its own JVM, listens on loopback, enforces ticket admission, and accepts a small
 control protocol over inherited process pipes. Its control channel stops the
-child when the parent closes the pipe. It is not launched by either gameplay
+child when the parent closes the pipe. Cave content is available only to that
+headless, loopback, admission-gated cave server; normal multiplayer surface and
+client guards are unchanged. It is not launched by either gameplay
 host, does not forward real players, does not synchronize inventory, and does
 not write paired saves. Do not use its state as authoritative production data.
 The ArcNet packet serializer can be bound to the direction of its actual endpoint,
