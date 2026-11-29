@@ -501,6 +501,8 @@ class CaveNetworkProcessTests{
             state.rules.caves = true;
             Core.settings.put("experimental-caves", true);
             world.tile(5, 5).setBlock(Blocks.copperWall, Team.sharded);
+            Team.sharded.core().items.clear();
+            Team.sharded.core().items.set(mindustry.content.Items.copper, 100);
             CaveWorldTransfer.createCave(36912);
             CaveWorldTransfer.travel();
             mindustry.game.caves.CaveBackground.instance.setPlan(null);
@@ -539,6 +541,22 @@ class CaveNetworkProcessTests{
                 assertEquals(2, control.status().players());
                 assertFalse(state.rules.caveInterior);
                 assertSame(Blocks.copperWall, world.tile(5, 5).block());
+                // A real connected cave player withdraws from the cave core.
+                // The client packet contains only the destination tile position;
+                // it is resolved against the child's cave world, not the surface.
+                var caveCoreReference = Blocks.copperWall.newBuilding();
+                caveCoreReference.tile = new mindustry.world.Tile(64, 64);
+                var request = new mindustry.gen.RequestItemCallPacket();
+                request.build = caveCoreReference;
+                request.item = mindustry.content.Items.copper;
+                request.amount = 5;
+                first.sendTCP(request);
+                for(int i = 0; i < 40 && Team.sharded.core().items.get(mindustry.content.Items.copper) == 100; i++){
+                    Thread.sleep(50);
+                    bridge.step(1);
+                }
+                assertEquals(95, Team.sharded.core().items.get(mindustry.content.Items.copper),
+                    "A cave player's real withdrawal must reach the surface inventory exactly once");
                 first.stop();
                 for(int i = 0; i < 40 && control.status().players() != 1; i++){
                     Thread.sleep(50);
