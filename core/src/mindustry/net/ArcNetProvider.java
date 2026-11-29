@@ -496,11 +496,18 @@ public class ArcNetProvider implements NetProvider{
          * There is deliberately no detach-to-surface operation yet.
          */
         public void installCaveRoute(CaveRoute route){
+            installCaveRoute(route, () -> {});
+        }
+
+        /** Run the client world reset after validation but before routing, under the same send boundary. */
+        public void installCaveRoute(CaveRoute route, Runnable beforeAttach){
             synchronized(routeLock){
-                if(!caveRoutingEnabled || route == null || caveRoute != null || !hasConnected || hasDisconnected || kicked ||
+                if(!caveRoutingEnabled || route == null || beforeAttach == null || caveRoute != null || !hasConnected || hasDisconnected || kicked ||
                     player == null || player.isAdded() || !connection.isConnected() || surfaceStreams != 0){
                     throw new IllegalStateException("Connection is not ready for an isolated-world route");
                 }
+                beforeAttach.run();
+                if(!connection.isConnected()) throw new IllegalStateException("Connection closed during world reset");
                 caveRoute = route;
             }
         }

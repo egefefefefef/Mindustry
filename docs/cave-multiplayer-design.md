@@ -159,7 +159,9 @@ suppress surface broadcasts to that connection. It refuses attachment to an
 unconfirmed/added player or while a surface stream is pending. `CaveRelayRoute`
 connects that API to the private relay, waits for the admitted cave world-stream
 header, buffers early child frames and sends `worldDataBegin` before forwarding
-them. Child asset negotiation is rejected before resetting the source client.
+them. The pending-stream check and client reset share the surface send boundary,
+so an unfinished stream is rejected before the reset, and may be retried. Child
+asset negotiation is rejected before resetting the source client.
 An integration test now uses the real
 surface provider, a real client and the isolated cave process, and verifies that
 the reset precedes the cave world stream while the surface remains in place. The

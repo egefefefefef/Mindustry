@@ -89,15 +89,23 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
                 surface.player == null || surface.player.isAdded() || !surface.isConnected()){
                 throw new IOException("Cave route is not ready for activation");
             }
+            boolean[] resetStarted = {false};
             try{
-                Call.worldDataBegin(surface);
-                surface.installCaveRoute(this);
+                surface.installCaveRoute(this, () -> {
+                    resetStarted[0] = true;
+                    Call.worldDataBegin(surface);
+                });
                 active = true;
                 while(!pending.isEmpty()) surface.sendCaveFrame(this, pending.removeFirst());
             }catch(IOException | RuntimeException failure){
-                fail(false);
-                surface.close(); // reset may already have reached the client
-                throw new IOException("Failed to activate cave route; client disconnected", failure);
+                if(resetStarted[0]){
+                    fail(false);
+                    surface.close(); // reset may already have reached the client
+                    throw new IOException("Failed to activate cave route; client disconnected", failure);
+                }
+                // For example, a previous surface stream may still be draining.
+                // Nothing was sent to the source client and activation may retry.
+                throw new IOException("Surface connection is not ready for cave routing", failure);
             }
         }
     }
