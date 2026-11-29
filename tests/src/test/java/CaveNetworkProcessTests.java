@@ -16,6 +16,7 @@ import mindustry.game.caves.CaveWorldTransfer;
 import mindustry.game.caves.CaveNetworkClient;
 import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.game.caves.CaveRelayLink;
+import mindustry.game.caves.CaveRelayRoute;
 import mindustry.game.caves.CaveLiveInventoryBridge;
 import mindustry.game.caves.CaveNetworkCheckpoint;
 import mindustry.game.caves.CaveSerialNetworkBridge;
@@ -579,6 +580,105 @@ class CaveNetworkProcessTests{
             if(first != null) first.stop();
             if(second != null) second.stop();
             Core.settings.put("experimental-caves", previous);
+        }
+    }
+
+    @Test void realSurfaceProviderForwardsWorldStreamToOneCaveClient() throws Exception{
+        var oldNet = net;
+        var oldApp = Core.app;
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        Path log = directory.resolve("routed-child.log");
+        Client client = null;
+        CaveRelayRoute route = null;
+        ArcNetProvider provider = null;
+        try{
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            Core.settings.put("experimental-caves", true);
+            world.tile(5, 5).setBlock(Blocks.copperWall, Team.sharded);
+            CaveWorldTransfer.createCave(79123);
+            Path snapshot = directory.resolve("routed-cave.msav");
+            Files.write(snapshot, CaveSaveStore.instance.captureWorld());
+            CaveWorldTransfer.travel();
+            CaveSaveStore.instance.clear();
+            InetAddress loopback = InetAddress.getByName("127.0.0.1");
+            int childPort = freePort(loopback), surfacePort = freePort(loopback);
+            while(surfacePort == childPort) surfacePort = freePort(loopback);
+            String classpath = System.getProperty("cave.worker.test.classpath");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                snapshot.toString(), directory.resolve("routed-data").toString(), String.valueOf(childPort));
+            try(var control = CaveNetworkClient.launch(command, log, snapshot, childPort, 30000)){
+                provider = new ArcNetProvider(true, true);
+                Core.app = new arc.mock.MockApplication();
+                net = new Net(provider);
+                var connected = new LinkedBlockingQueue<ArcNetProvider.ArcConnection>();
+                net.handleServer(mindustry.net.Packets.Connect.class, (con, packet) -> {
+                    con.hasConnected = true;
+                    con.player = mindustry.gen.Player.create(); // detached test source, not a real handoff
+                    connected.add((ArcNetProvider.ArcConnection)con);
+                });
+                net.host(surfacePort);
+                var events = new LinkedBlockingQueue<String>();
+                client = new Client(16384, 25000, new ArcNetProvider.PacketSerializer(false));
+                client.addListener(new NetListener(){
+                    @Override public void received(Connection con, Object object){
+                        if(object instanceof mindustry.gen.WorldDataBeginCallPacket) events.add("reset");
+                        if(object instanceof StreamBegin begin && begin.type == Net.packetIdWorldStream) events.add("world");
+                    }
+                });
+                client.start(); client.connect(10000, "127.0.0.1", surfacePort, surfacePort);
+                var surface = connected.poll(10, TimeUnit.SECONDS);
+                assertNotNull(surface);
+                String token = control.issue(new CaveAdmissionTickets.Identity("routed-player", "routed-session", Team.sharded.id,
+                    "Routed Player", "en", 0xffffffff, false), 30000);
+                var source = new ConnectPacket();
+                source.uuid = Base64.getEncoder().encodeToString(new byte[8]);
+                source.usid = "authenticated-surface-session";
+                source.name = "Routed Player";
+                source.locale = "en";
+                source.versionType = Version.type;
+                source.mods = new Seq<>();
+                route = CaveRelayRoute.prepare(surface, childPort, 10000, token, source);
+                route.activate();
+                assertEquals("reset", events.poll(20, TimeUnit.SECONDS));
+                assertEquals("world", events.poll(20, TimeUnit.SECONDS));
+                client.sendTCP(new ConnectConfirmCallPacket());
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                while(control.status().players() != 1 && System.nanoTime() < deadline) Thread.sleep(50);
+                assertEquals(1, control.status().players());
+                assertFalse(state.rules.caveInterior);
+                assertSame(Blocks.copperWall, world.tile(5, 5).block());
+            }
+        }catch(Throwable failure){
+            String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
+            throw new IllegalStateException("Real provider cave route failed. Child log: " + childLog, failure);
+        }finally{
+            if(route != null) route.close();
+            if(client != null){ client.stop(); client.dispose(); }
+            if(provider != null){
+                var serverField = ArcNetProvider.class.getDeclaredField("server"); serverField.setAccessible(true);
+                var threadField = ArcNetProvider.class.getDeclaredField("serverThread"); threadField.setAccessible(true);
+                var server = (Server)serverField.get(provider);
+                var thread = (Thread)threadField.get(provider);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                do{ server.stop(); if(thread != null) thread.join(100); }
+                while(thread != null && thread.isAlive() && System.nanoTime() < deadline);
+                if(thread != null) assertFalse(thread.isAlive());
+                server.dispose();
+            }
+            net = oldNet;
+            Core.app = oldApp;
+            Core.settings.put("experimental-caves", previous);
+        }
+    }
+
+    private static int freePort(InetAddress loopback) throws IOException{
+        try(var tcp = new ServerSocket(0, 1, loopback)){
+            int port = tcp.getLocalPort();
+            try(var udp = new DatagramSocket(new InetSocketAddress(loopback, port))){ return port; }
         }
     }
 
