@@ -162,12 +162,14 @@ header, buffers early child frames and sends `worldDataBegin` before forwarding
 them. The pending-stream check and client reset share the surface send boundary,
 so an unfinished stream is rejected before the reset, and may be retried. Child
 asset negotiation is rejected before resetting the source client.
-An integration test now uses the real
-surface provider, a real client and the isolated cave process, and verifies that
-the reset precedes the cave world stream while the surface remains in place. The
-source player in that test is a detached stub, not a handoff. No gameplay code
-installs the route; this transport does not handle player ownership, stale UDP,
-a switch back to the surface, or recovery. There is no player transfer: `CavePortal.configTapped`
+Until the client confirms the cave world over TCP, the route drops client actions
+and transient cave UDP snapshots. This loading gate does not eliminate old UDP
+that arrives after confirmation. An integration test now uses the real surface
+provider, a real client and the isolated cave process, and verifies that the reset
+precedes the cave world stream while the surface remains in place. The source
+player in that test is a detached stub, not a handoff. No gameplay code installs
+the route; this transport does not handle player ownership, stale UDP, a switch
+back to the surface, or recovery. There is no player transfer: `CavePortal.configTapped`
 still rejects multiplayer, no authoritative source unit is frozen or moved, and
 no destination ownership is committed. The desktop host player cannot simply
 switch `Vars.world` without also replacing the server's surface world. The

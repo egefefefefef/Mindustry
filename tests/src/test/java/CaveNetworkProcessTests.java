@@ -648,6 +648,9 @@ class CaveNetworkProcessTests{
                 route.activate();
                 assertEquals("reset", events.poll(20, TimeUnit.SECONDS));
                 assertEquals("world", events.poll(20, TimeUnit.SECONDS));
+                assertTrue(client.sendUDP(new ConnectConfirmCallPacket()) > 0);
+                Thread.sleep(250);
+                assertEquals(0, control.status().players(), "UDP cannot confirm a new cave world");
                 client.sendTCP(new ConnectConfirmCallPacket());
                 long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
                 while(control.status().players() != 1 && System.nanoTime() < deadline) Thread.sleep(50);

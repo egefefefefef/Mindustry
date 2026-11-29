@@ -1,6 +1,7 @@
 package mindustry.game.caves;
 
 import mindustry.gen.Call;
+import mindustry.gen.ConnectConfirmCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.ArcNetProvider.PacketSerializer;
 import mindustry.net.ArcNetProvider.PacketSerializer.WirePacket;
@@ -32,7 +33,7 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
     private final ArrayDeque<WirePacket> pending = new ArrayDeque<>();
     private final PacketSerializer clientDecoder = new PacketSerializer(false);
     private CaveRelayLink link;
-    private boolean active, closed, worldReady;
+    private boolean active, closed, worldReady, clientConfirmed;
 
     private CaveRelayRoute(ArcNetProvider.ArcConnection surface){ this.surface = surface; }
 
@@ -114,6 +115,16 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
     @Override public void receive(WirePacket frame) throws IOException{
         synchronized(lock){
             if(closed || !active || link == null) throw new IOException("Cave route is not active");
+            if(!clientConfirmed){
+                // The source connection can have old surface packets queued
+                // while the client loads. Forward nothing until it confirms
+                // the cave world on TCP. This is a loading gate, not a world
+                // epoch: delayed old UDP after confirmation remains unresolved.
+                if(!frame.reliable() || frame.packetId() != (Net.getPacketClassId(ConnectConfirmCallPacket.class) & 0xff)) return;
+                link.send(frame);
+                clientConfirmed = true;
+                return;
+            }
             link.send(frame);
         }
     }
@@ -124,6 +135,9 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
     private void fromCave(WirePacket frame){
         synchronized(lock){
             if(closed) return;
+            // Cave snapshots arriving before the client finishes loading are
+            // transient and must not be replayed into the newly loaded world.
+            if(!clientConfirmed && !frame.reliable()) return;
             if(!active){
                 if(pending.size() >= maxPendingFrames){
                     fail(false);
