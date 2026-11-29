@@ -24,7 +24,10 @@ public final class CaveEntrances{
 
     public static void update(){
         var store = CaveSaveStore.instance;
-        if(store.isTransferring() || !CaveContent.available() || world.isGenerating() || checked) return;
+        // Only the authoritative world may mutate tiles. A connected client
+        // can see cave content but must never create its own entrance.
+        if(net == null || net.client() || state == null || state.rules.caveInterior || store.isTransferring() ||
+            !CaveContent.available() || world.isGenerating() || checked) return;
         if(store.archive() != null && store.archive().inCave()) return;
         var core = (player != null ? player.team() : state.rules.defaultTeam).core();
         if(core == null) return;

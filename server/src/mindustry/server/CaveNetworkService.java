@@ -74,6 +74,9 @@ public final class CaveNetworkService{
                         }
                         if(generate) CaveWorldTransfer.createInIsolatedProcess(seed, Team.get(team));
                         netServer.requireCaveAdmission(tickets);
+                        // Advertise content visibility in world data only; this
+                        // does not enable ordinary multiplayer or portal travel.
+                        state.rules.caveNetworkContent = true;
                         state.set(State.playing);
                         net.host(port);
                         if(initiallyFrozen) ((CaveBarrierApplication)Core.app).freeze();

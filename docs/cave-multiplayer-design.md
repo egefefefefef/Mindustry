@@ -69,9 +69,11 @@ This avoids temporarily replacing the parent surface to create the cave. Only
 unmodded custom worlds with a valid team core are supported. It advances the real
 world in its own JVM, listens on loopback, enforces ticket admission, and accepts a small
 control protocol over inherited process pipes. Its control channel stops the
-child when the parent closes the pipe. Cave content is available only to that
-headless, loopback, admission-gated cave server; normal multiplayer surface and
-client guards are unchanged. It is not launched by either gameplay
+child when the parent closes the pipe. The admission-gated cave server advertises
+cave content in its world rules, and connected clients show the items and build
+UI even when their local experimental preference is off. Clients do not generate
+entrances. This visibility marker does not authorize travel or paired hosting;
+normal multiplayer surface guards are unchanged. It is not launched by either gameplay
 host, does not forward real players, does not synchronize inventory, and does
 not write paired saves. Do not use its state as authoritative production data.
 The ArcNet packet serializer can be bound to the direction of its actual endpoint,
