@@ -2,10 +2,12 @@
 
 The requested mode allows different players to inhabit the surface and the cave
 at the same time, both with a player-hosted server and a headless dedicated
-server. **This is not implemented yet.** The existing paired-save hosting
+server. **Player travel is not implemented yet.** The existing paired-save hosting
 restriction and all local-only cave guards must remain in place until the whole
-feature is safe. `CavePlayerTransfers` is a standalone in-memory prototype; no
-network packet, UI, player entity, save, or worker uses it.
+feature is safe. `CaveMultiplayer` now owns the surface-side orchestration
+(child lifecycle, player registry, tickets) and the dedicated server exposes
+`cave start/status/stop`, but no portal, relay route, player entity or save
+uses it to move players yet.
 
 ## Constraints
 
@@ -23,6 +25,23 @@ network packet, UI, player entity, save, or worker uses it.
   teams. Save/reload and failure recovery must not duplicate or lose items.
 - A graphical host is also a player, unlike a dedicated server. Transferring
   that local player must not stop the server or disconnect other clients.
+
+## Orchestration (implemented, travel still disabled)
+
+`CaveMultiplayer` is the surface-side manager shared by both host types. It
+owns one `CavePlayerTransfers` registry (authenticated player UUID to
+authoritative world, populated from `PlayerJoin`/`PlayerLeave` and cleaned on
+world reset), launches and stops one isolated `CaveNetworkService` child with
+`--generate <seed> <team> --frozen` from a read-only surface snapshot, and
+issues/revokes single-use admission tickets through `CaveNetworkClient`. The
+dedicated server exposes this as `cave start [seed]`, `cave status` and
+`cave stop`; `start` requires a hosted custom game with `rules.caves`, no
+paired save and a team core, and fails closed otherwise. The child starts
+frozen and stays frozen: without the handoff transaction below, no player can
+enter it, so starting it is preparation only, not playable caves.
+`CaveMultiplayer.travelEnabled()` is always false and the portal, hosting and
+content-visibility guards are unchanged. Unit tests cover the guards, the
+registry and the stopped state; they do not launch a child process.
 
 ## Prototype
 
@@ -195,6 +214,8 @@ single recovery boundary before either runtime can enable this path.
    exposing the private cave service. Route individual players and world packets
    without moving the host or other players. Establish compatible client and
    content versions, and handle reconnects and transfer timeouts.
+   (Process lifecycle and the player registry now exist in `CaveMultiplayer`;
+   routing individual players through `CaveRelayRoute` is still missing.)
 2. Quiesce the source player and its unit, reserve the destination, then commit
    one ownership change. Make handoffs idempotent and recoverable if a client,
    server or cave process fails at every point. The in-memory prototype alone

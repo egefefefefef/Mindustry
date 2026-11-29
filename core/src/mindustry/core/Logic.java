@@ -14,6 +14,7 @@ import mindustry.game.EventType.*;
 import mindustry.game.*;
 import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveEntrances;
+import mindustry.game.caves.CaveMultiplayer;
 import mindustry.game.Teams.*;
 import mindustry.gen.*;
 import mindustry.maps.*;
@@ -43,6 +44,7 @@ public class Logic implements ApplicationListener{
         mindustry.game.caves.CaveBackground.install();
         mindustry.game.caves.CaveFullRuntime.install();
         CaveEntrances.install();
+        CaveMultiplayer.install();
 
         Events.on(BlockDestroyEvent.class, event -> {
             //skip if rule is off

@@ -18,6 +18,7 @@ import mindustry.core.*;
 import mindustry.ctype.*;
 import mindustry.game.EventType.*;
 import mindustry.game.*;
+import mindustry.game.caves.CaveMultiplayer;
 import mindustry.gen.*;
 import mindustry.io.*;
 import mindustry.maps.Map;
@@ -561,6 +562,62 @@ public class ServerControl implements ApplicationListener{
                 }catch(MapException e){
                     err("@: @", e.map.plainName(), e.getMessage());
                 }
+            }
+        });
+
+        handler.register("cave", "[start/status/stop] [seed]", "Manage the experimental multiplayer cave server. Player travel is not yet available.", arg -> {
+            if(arg.length == 0){
+                err("Usage: cave <start [seed]|status|stop>");
+                return;
+            }
+            String sub = arg[0].toLowerCase(Locale.ROOT);
+            if(sub.equals("start")){
+                if(!state.isGame()){
+                    err("Not hosting. Host a game first.");
+                    return;
+                }
+                long seed = new Random().nextLong();
+                if(arg.length > 1){
+                    try{
+                        seed = Long.parseLong(arg[1]);
+                    }catch(NumberFormatException e){
+                        err("Invalid seed '@'.", arg[1]);
+                        return;
+                    }
+                }
+                try{
+                    int port = CaveMultiplayer.instance.start(seed, state.rules.defaultTeam.id);
+                    info("Multiplayer cave starting on loopback port @ (seed @). Player travel is not yet available.", port, seed);
+                }catch(Exception e){
+                    err("Failed to start cave: @", e.getMessage());
+                }
+            }else if(sub.equals("status")){
+                if(CaveMultiplayer.instance.isStarting()){
+                    info("Multiplayer cave is starting.");
+                    return;
+                }
+                if(!CaveMultiplayer.instance.isRunning()){
+                    info("Multiplayer cave is not running.");
+                    return;
+                }
+                int port = CaveMultiplayer.instance.port();
+                // IPC may block; query off-thread so a stalled child cannot freeze the tick loop.
+                Thread query = new Thread(() -> {
+                    try{
+                        var status = CaveMultiplayer.instance.status();
+                        if(status == null) info("Multiplayer cave stopped during the query.");
+                        else info("Multiplayer cave: port @, tick @, players @.", port, (long)status.tick(), status.players());
+                    }catch(Exception e){
+                        err("Failed to read cave status: @", e.getMessage());
+                    }
+                }, "cave-status-command");
+                query.setDaemon(true);
+                query.start();
+            }else if(sub.equals("stop")){
+                CaveMultiplayer.instance.stop();
+                info("Multiplayer cave stopped.");
+            }else{
+                err("Unknown cave subcommand '@'. Use start, status or stop.", arg[0]);
             }
         });
 
