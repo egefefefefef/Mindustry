@@ -525,51 +525,51 @@ class CaveNetworkProcessTests{
                 assertSame(Blocks.copperWall, world.tile(5, 5).block());
                 CaveSaveStore.instance.setArchive(new mindustry.game.caves.CaveArchive(false, 36912, cave));
                 try(var bridge = new CaveSerialNetworkBridge(control, Team.sharded::core, Team.sharded.id)){
-                String token1 = control.issue(new CaveAdmissionTickets.Identity("serial-one", "session-one", Team.sharded.id, "One", "en", 0xffffffff, false), 30000);
-                String token2 = control.issue(new CaveAdmissionTickets.Identity("serial-two", "session-two", Team.sharded.id, "Two", "en", 0xffffffff, false), 30000);
-                var ready1 = new CountDownLatch(1);
-                var ready2 = new CountDownLatch(1);
-                first = connect(port, token1, "One", ready1, null);
-                second = connect(port, token2, "Two", ready2, null);
-                for(int i = 0; i < 40 && (ready1.getCount() != 0 || ready2.getCount() != 0); i++){
-                    Thread.sleep(50);
-                    bridge.step(1);
-                }
-                assertEquals(0, ready1.getCount(), "First cave client must receive its world");
-                assertEquals(0, ready2.getCount(), "Second cave client must receive its world");
-                first.sendTCP(new ConnectConfirmCallPacket());
-                second.sendTCP(new ConnectConfirmCallPacket());
-                for(int i = 0; i < 40 && control.status().players() != 2; i++){
-                    Thread.sleep(50);
-                    bridge.step(1);
-                }
-                assertEquals(2, control.status().players());
-                assertFalse(state.rules.caveInterior);
-                assertSame(Blocks.copperWall, world.tile(5, 5).block());
-                // A real connected cave player withdraws from the cave core.
-                // The client packet contains only the destination tile position;
-                // it is resolved against the child's cave world, not the surface.
-                var caveCoreReference = Blocks.copperWall.newBuilding();
-                caveCoreReference.tile = new mindustry.world.Tile(64, 64);
-                var request = new mindustry.gen.RequestItemCallPacket();
-                request.build = caveCoreReference;
-                request.item = mindustry.content.Items.copper;
-                request.amount = 5;
-                first.sendTCP(request);
-                for(int i = 0; i < 40 && Team.sharded.core().items.get(mindustry.content.Items.copper) == 100; i++){
-                    Thread.sleep(50);
-                    bridge.step(1);
-                }
-                assertEquals(95, Team.sharded.core().items.get(mindustry.content.Items.copper),
-                    "A cave player's real withdrawal must reach the surface inventory exactly once");
-                first.stop();
-                for(int i = 0; i < 40 && control.status().players() != 1; i++){
-                    Thread.sleep(50);
-                    bridge.step(1);
-                }
-                assertEquals(1, control.status().players(), "The other cave player remains connected");
-                assertFalse(state.rules.caveInterior);
-                assertSame(Blocks.copperWall, world.tile(5, 5).block());
+                    String token1 = control.issue(new CaveAdmissionTickets.Identity("serial-one", "session-one", Team.sharded.id, "One", "en", 0xffffffff, false), 30000);
+                    String token2 = control.issue(new CaveAdmissionTickets.Identity("serial-two", "session-two", Team.sharded.id, "Two", "en", 0xffffffff, false), 30000);
+                    var ready1 = new CountDownLatch(1);
+                    var ready2 = new CountDownLatch(1);
+                    first = connect(port, token1, "One", ready1, null);
+                    second = connect(port, token2, "Two", ready2, null);
+                    for(int i = 0; i < 40 && (ready1.getCount() != 0 || ready2.getCount() != 0); i++){
+                        Thread.sleep(50);
+                        bridge.step(1);
+                    }
+                    assertEquals(0, ready1.getCount(), "First cave client must receive its world");
+                    assertEquals(0, ready2.getCount(), "Second cave client must receive its world");
+                    first.sendTCP(new ConnectConfirmCallPacket());
+                    second.sendTCP(new ConnectConfirmCallPacket());
+                    for(int i = 0; i < 40 && control.status().players() != 2; i++){
+                        Thread.sleep(50);
+                        bridge.step(1);
+                    }
+                    assertEquals(2, control.status().players());
+                    assertFalse(state.rules.caveInterior);
+                    assertSame(Blocks.copperWall, world.tile(5, 5).block());
+                    // A real connected cave player withdraws from the cave core.
+                    // The client packet contains only the destination tile position;
+                    // it is resolved against the child's cave world, not the surface.
+                    var caveCoreReference = Blocks.copperWall.newBuilding();
+                    caveCoreReference.tile = new mindustry.world.Tile(64, 64);
+                    var request = new mindustry.gen.RequestItemCallPacket();
+                    request.build = caveCoreReference;
+                    request.item = mindustry.content.Items.copper;
+                    request.amount = 5;
+                    first.sendTCP(request);
+                    for(int i = 0; i < 40 && Team.sharded.core().items.get(mindustry.content.Items.copper) == 100; i++){
+                        Thread.sleep(50);
+                        bridge.step(1);
+                    }
+                    assertEquals(95, Team.sharded.core().items.get(mindustry.content.Items.copper),
+                        "A cave player's real withdrawal must reach the surface inventory exactly once");
+                    first.stop();
+                    for(int i = 0; i < 40 && control.status().players() != 1; i++){
+                        Thread.sleep(50);
+                        bridge.step(1);
+                    }
+                    assertEquals(1, control.status().players(), "The other cave player remains connected");
+                    assertFalse(state.rules.caveInterior);
+                    assertSame(Blocks.copperWall, world.tile(5, 5).block());
                 }
             }
         }catch(Throwable failure){
