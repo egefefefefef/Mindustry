@@ -157,10 +157,15 @@ UDP frames with the pinned ArcNet implementation. An opt-in mode of the real
 `ArcNetProvider` can dispatch retained frames to a per-connection route and
 suppress surface broadcasts to that connection. It refuses attachment to an
 unconfirmed/added player or while a surface stream is pending. `CaveRelayRoute`
-connects that API to the private relay, buffers the initial child stream and sends
-`worldDataBegin` before forwarding it. No gameplay code installs the route; this
-transport does not handle player ownership, stale UDP, a switch back to the
-surface, or recovery. There is no player transfer: `CavePortal.configTapped`
+connects that API to the private relay, waits for the admitted cave world-stream
+header, buffers early child frames and sends `worldDataBegin` before forwarding
+them. Child asset negotiation is rejected before resetting the source client.
+An integration test now uses the real
+surface provider, a real client and the isolated cave process, and verifies that
+the reset precedes the cave world stream while the surface remains in place. The
+source player in that test is a detached stub, not a handoff. No gameplay code
+installs the route; this transport does not handle player ownership, stale UDP,
+a switch back to the surface, or recovery. There is no player transfer: `CavePortal.configTapped`
 still rejects multiplayer, no authoritative source unit is frozen or moved, and
 no destination ownership is committed. The desktop host player cannot simply
 switch `Vars.world` without also replacing the server's surface world. The

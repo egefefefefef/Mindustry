@@ -668,6 +668,7 @@ public class ArcNetProvider implements NetProvider{
             private final Boolean reliable;
             private WirePacket(byte[] bytes, Boolean reliable){ this.bytes = bytes; this.reliable = reliable; }
             public int size(){ return bytes.length; }
+            public int packetId(){ return bytes[0] & 0xff; }
             /** Whether the original frame used TCP. Only available with transport tracking. */
             public boolean reliable(){
                 if(reliable == null) throw new IllegalStateException("Transport was not tracked for this frame");

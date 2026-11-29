@@ -2,11 +2,16 @@ package mindustry.game.caves;
 
 import mindustry.gen.Call;
 import mindustry.net.ArcNetProvider;
+import mindustry.net.ArcNetProvider.PacketSerializer;
 import mindustry.net.ArcNetProvider.PacketSerializer.WirePacket;
+import mindustry.net.Net;
+import mindustry.net.Packets.AssetRequirementStream;
 import mindustry.net.Packets.ConnectPacket;
+import mindustry.net.Packets.StreamBegin;
 
 import java.io.IOException;
 import java.util.ArrayDeque;
+import java.util.concurrent.TimeUnit;
 
 import static mindustry.Vars.*;
 
@@ -25,8 +30,9 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
     private final Object lock = new Object();
     private final ArcNetProvider.ArcConnection surface;
     private final ArrayDeque<WirePacket> pending = new ArrayDeque<>();
+    private final PacketSerializer clientDecoder = new PacketSerializer(false);
     private CaveRelayLink link;
-    private boolean active, closed;
+    private boolean active, closed, worldReady;
 
     private CaveRelayRoute(ArcNetProvider.ArcConnection surface){ this.surface = surface; }
 
@@ -34,7 +40,9 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
      * Prepare a privately authenticated cave connection away from the game and
      * network threads. The cave may produce its world stream immediately; hold
      * it in a bounded queue until activate() installs the real surface route.
-     * A successful socket handshake alone does not prove admission.
+     * Wait for the cave's world-stream header before returning: a successful
+     * socket handshake alone does not prove admission. Asset negotiation is
+     * not yet supported and is rejected before resetting the source client.
      */
     public static CaveRelayRoute prepare(ArcNetProvider.ArcConnection surface, int port, int timeoutMillis,
                                          String ticket, ConnectPacket source) throws IOException{
@@ -49,6 +57,22 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
                 throw new IOException("Cave route closed during preparation");
             }
             route.link = opened;
+            long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
+            try{
+                while(!route.closed && !route.worldReady){
+                    long remaining = deadline - System.nanoTime();
+                    if(remaining <= 0){
+                        route.fail(false);
+                        throw new IOException("Timed out waiting for the cave world stream");
+                    }
+                    TimeUnit.NANOSECONDS.timedWait(route.lock, remaining);
+                }
+            }catch(InterruptedException interrupted){
+                Thread.currentThread().interrupt();
+                route.fail(false);
+                throw new IOException("Interrupted while preparing cave route", interrupted);
+            }
+            if(route.closed) throw new IOException("Cave route closed before admission");
         }
         return route;
     }
@@ -98,6 +122,17 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
                     throw new IllegalStateException("Cave route preparation queue overflow");
                 }
                 pending.addLast(frame);
+                if(frame.packetId() == (Net.getPacketClassId(StreamBegin.class) & 0xff)){
+                    var begin = (StreamBegin)clientDecoder.decode(frame);
+                    if(begin.type == Net.getPacketClassId(AssetRequirementStream.class)){
+                        fail(false);
+                        throw new IllegalStateException("Cave asset negotiation is not supported during handoff");
+                    }
+                    if(begin.type == Net.packetIdWorldStream){
+                        worldReady = true;
+                        lock.notifyAll();
+                    }
+                }
             }else{
                 try{
                     surface.sendCaveFrame(this, frame);
@@ -116,6 +151,7 @@ public final class CaveRelayRoute implements ArcNetProvider.CaveRoute, AutoClose
             if(closed) return;
             closed = true;
             pending.clear();
+            lock.notifyAll();
             boolean shouldDisconnect = disconnectSurface && active;
             if(link != null) link.close();
             if(shouldDisconnect) surface.close();
