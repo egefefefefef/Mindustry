@@ -641,6 +641,9 @@ class CaveNetworkProcessTests{
                 source.locale = "en";
                 source.versionType = Version.type;
                 source.mods = new Seq<>();
+                assertThrows(IOException.class, () -> CaveRelayRoute.prepare(surface, childPort, 10000, "A".repeat(43), source));
+                assertTrue(surface.isConnected(), "Rejected admission must leave the source connection intact");
+                assertNull(events.poll(250, TimeUnit.MILLISECONDS), "Rejected admission must not reset the source client");
                 route = CaveRelayRoute.prepare(surface, childPort, 10000, token, source);
                 route.activate();
                 assertEquals("reset", events.poll(20, TimeUnit.SECONDS));
