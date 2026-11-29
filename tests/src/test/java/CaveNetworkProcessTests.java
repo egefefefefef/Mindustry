@@ -438,6 +438,9 @@ class CaveNetworkProcessTests{
             var source = (mindustry.world.blocks.sandbox.ItemSource.ItemSourceBuild)world.tile(x + 2, y).build;
             source.outputItem = mindustry.content.Items.copper;
             CaveWorldTransfer.travel();
+            // The headless local test harness otherwise installs the legacy
+            // approximation; the serial prototype must own cave production.
+            mindustry.game.caves.CaveBackground.instance.setPlan(null);
             byte[] cave = CaveSaveStore.instance.archive().inactiveWorld();
             Path input = directory.resolve("serial-cave.msav");
             Files.write(input, cave);
