@@ -68,7 +68,7 @@ public final class CaveWorldTransfer{
      * The caller owns failure handling and must discard the child on any error.
      */
     public static void createInIsolatedProcess(long seed, Team team){
-        if(!headless || net == null || net.active() || state == null || state.isCampaign() || state.isEditor() ||
+        if(!headless || net == null || net.active() || !net.isLoopbackOnly() || state == null || state.isCampaign() || state.isEditor() ||
             state.rules.caveInterior || !state.rules.caves || CaveSaveStore.instance.archive() != null || team == null){
             throw new IllegalStateException("Expected an unpaired cave-enabled surface in an isolated offline process");
         }

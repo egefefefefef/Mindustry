@@ -149,6 +149,28 @@ this class does not do so, does not persist unit state or in-flight transfers,
 does not coordinate writers and does not guarantee directory-entry durability
 on power loss. It is not wired to save/reload or either server runtime.
 
+## Continuation point
+
+The isolated server can now generate its cave without mutating the parent and
+advertise cave content to its connected clients. Its relay can identify TCP and
+UDP frames with the pinned ArcNet implementation, but the real surface listener
+never attaches that relay. There is no player transfer: `CavePortal.configTapped`
+still rejects multiplayer, no authoritative source unit is frozen or moved, and
+no destination ownership is committed. The desktop host player cannot simply
+switch `Vars.world` without also replacing the server's surface world. The
+serial inventory bridge only works for one team and has no coordinated recovery.
+The normal host guard must therefore remain in force. No graphical end-to-end
+transition has been verified.
+
+The next implementation should route an already authenticated surface connection
+through a server-owned handoff that first quiesces the player's unit and inventory,
+then reserves the isolated destination, sends `worldDataBegin` and its world stream,
+and commits ownership only after acknowledgement. Rollback and disconnection at
+each boundary must not duplicate or destroy the unit or its items. The local host
+needs an isolated surface-server/client arrangement or another solution that does
+not replace the host's authoritative surface. Both worlds and player state need a
+single recovery boundary before either runtime can enable this path.
+
 ## Work required before enabling
 
 1. Define a server-authoritative, isolated second world for both host types,
