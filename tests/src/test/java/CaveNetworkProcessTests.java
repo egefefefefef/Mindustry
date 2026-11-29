@@ -18,6 +18,7 @@ import mindustry.game.caves.CaveAdmissionTickets;
 import mindustry.game.caves.CaveRelayLink;
 import mindustry.game.caves.CaveLiveInventoryBridge;
 import mindustry.game.caves.CaveNetworkCheckpoint;
+import mindustry.game.caves.CaveSerialNetworkBridge;
 import mindustry.gen.ConnectConfirmCallPacket;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
@@ -96,6 +97,7 @@ class CaveNetworkProcessTests{
             assertEquals(port, read(reads, in::readInt));
             byte[] digest = new byte[32]; read(reads, () -> { in.readFully(digest); return null; });
             assertArrayEquals(mindustry.game.caves.CaveSimulationExchange.digest(snapshot), digest);
+            assertFalse(read(reads, in::readBoolean));
 
             double before = tick(out, in, reads);
             assertEquals(surfaceTick, state.tick, "Child cannot mutate the parent world");
@@ -414,6 +416,71 @@ class CaveNetworkProcessTests{
         }catch(Throwable failure){
             String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
             throw new IllegalStateException("Cave checkpoint failure test failed. Child log: " + childLog, failure);
+        }finally{
+            Core.settings.put("experimental-caves", previous);
+        }
+    }
+
+    @Test void serializedCaveTicksPublishRealProductionAndRespectSharedCapacity() throws Exception{
+        boolean previous = Core.settings.getBool("experimental-caves", false);
+        Path log = directory.resolve("serial-child.log");
+        try{
+            logic.reset();
+            world.loadMap(ApplicationTests.testMap);
+            state.set(State.playing);
+            state.rules.caves = true;
+            Core.settings.put("experimental-caves", true);
+            Team.sharded.core().items.clear();
+            Team.sharded.core().items.set(mindustry.content.Items.copper, 100);
+            CaveWorldTransfer.createCave(24680);
+            int x = Team.sharded.core().tile.x, y = Team.sharded.core().tile.y;
+            world.tile(x + 2, y).setBlock(Blocks.itemSource, Team.sharded);
+            var source = (mindustry.world.blocks.sandbox.ItemSource.ItemSourceBuild)world.tile(x + 2, y).build;
+            source.outputItem = mindustry.content.Items.copper;
+            CaveWorldTransfer.travel();
+            byte[] cave = CaveSaveStore.instance.archive().inactiveWorld();
+            Path input = directory.resolve("serial-cave.msav");
+            Files.write(input, cave);
+            InetAddress localhost = InetAddress.getByName("127.0.0.1");
+            int port;
+            try(var tcp = new ServerSocket(0, 1, localhost)){
+                port = tcp.getLocalPort();
+                try(var udp = new DatagramSocket(new InetSocketAddress(localhost, port))){ assertEquals(port, udp.getLocalPort()); }
+            }
+            String classpath = System.getProperty("cave.worker.test.classpath");
+            String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+            var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                input.toString(), directory.resolve("serial-data").toString(), String.valueOf(port), "--frozen");
+            byte[] savedCave;
+            try(var control = CaveNetworkClient.launch(command, log, input, port, 30000)){
+                assertTrue(control.initiallyFrozen());
+                double initialTick = control.status().tick();
+                Thread.sleep(150);
+                assertEquals(initialTick, control.status().tick(), "Child must not advance before its first coordinated step");
+                try(var bridge = new CaveSerialNetworkBridge(control, Team.sharded::core, Team.sharded.id)){
+                    Team.sharded.core().items.set(mindustry.content.Items.copper, 90);
+                    bridge.step(8);
+                    int produced = Team.sharded.core().items.get(mindustry.content.Items.copper);
+                    assertTrue(produced > 90, "Actual cave item source must produce into the shared surface inventory");
+                    assertEquals(initialTick + 8, control.status().tick(), 0.0001);
+                    Thread.sleep(100);
+                    assertEquals(initialTick + 8, control.status().tick(), 0.0001, "Cave remains frozen between steps");
+                    Team.sharded.core().storageCapacity = 100;
+                    Team.sharded.core().items.set(mindustry.content.Items.copper, 98);
+                    bridge.step(8);
+                    assertEquals(100, Team.sharded.core().items.get(mindustry.content.Items.copper),
+                        "Cave production must obey the smaller shared surface capacity");
+                    assertFalse(bridge.failed());
+                    savedCave = CaveSaveStore.instance.archive().inactiveWorld();
+                }
+            }
+            mindustry.io.SaveIO.load(new java.util.zip.InflaterInputStream(new ByteArrayInputStream(savedCave)), world.context);
+            assertTrue(state.rules.caveInterior);
+            assertEquals(100, Team.sharded.core().items.get(mindustry.content.Items.copper));
+            assertTrue(Team.sharded.core().storageCapacity > 100, "Snapshot retains the cave's original capacity");
+        }catch(Throwable failure){
+            String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";
+            throw new IllegalStateException("Serialized cave simulation test failed. Child log: " + childLog, failure);
         }finally{
             Core.settings.put("experimental-caves", previous);
         }

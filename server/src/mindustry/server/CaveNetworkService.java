@@ -46,14 +46,15 @@ public final class CaveNetworkService{
     public static void main(String[] args){
         DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out));
         System.setOut(System.err);
-        if(args.length != 3){
-            System.err.println("Usage: CaveNetworkService input.msav isolated-data-directory loopback-port");
+        if(args.length != 3 && (args.length != 4 || !"--frozen".equals(args[3]))){
+            System.err.println("Usage: CaveNetworkService input.msav isolated-data-directory loopback-port [--frozen]");
             System.exit(2);
         }
         try{
             Path input = Path.of(args[0]).toAbsolutePath().normalize();
             Path data = Path.of(args[1]).toAbsolutePath().normalize();
             int port = Integer.parseInt(args[2]);
+            boolean initiallyFrozen = args.length == 4;
             if(!Files.isRegularFile(input) || Files.size(input) < 1 || Files.size(input) > CaveArchive.maxSnapshotBytes || port < 1 || port > 65535){
                 throw new IllegalArgumentException("Invalid cave snapshot or port");
             }
@@ -70,12 +71,14 @@ public final class CaveNetworkService{
                         netServer.requireCaveAdmission(tickets);
                         state.set(State.playing);
                         net.host(port);
+                        if(initiallyFrozen) ((CaveBarrierApplication)Core.app).freeze();
                         output.writeInt(magic);
                         output.writeInt(version);
                         output.writeInt(port);
                         output.write(expectedHash);
+                        output.writeBoolean(initiallyFrozen);
                         output.flush();
-                        Thread reader = new Thread(() -> serve(new DataInputStream(new BufferedInputStream(System.in)), output, tickets), "Cave server control");
+                        Thread reader = new Thread(() -> serve(new DataInputStream(new BufferedInputStream(System.in)), output, tickets, initiallyFrozen), "Cave server control");
                         reader.setDaemon(true);
                         reader.start();
                     }catch(Throwable error){
@@ -103,8 +106,9 @@ public final class CaveNetworkService{
         }
     }
 
-    private static void serve(DataInputStream in, DataOutputStream out, CaveAdmissionTickets tickets){
+    private static void serve(DataInputStream in, DataOutputStream out, CaveAdmissionTickets tickets, boolean initiallyFrozen){
         long nextBarrier = 1, activeBarrier = 0;
+        boolean unclaimedStartupBarrier = initiallyFrozen;
         try{
             while(true){
                 int command = in.read();
@@ -128,11 +132,18 @@ public final class CaveNetworkService{
                 }else if(command == freeze){
                     if(activeBarrier != 0 || nextBarrier == Long.MAX_VALUE) throw new IOException("Invalid cave freeze request");
                     long barrier = nextBarrier++;
+                    boolean alreadyFrozen = unclaimedStartupBarrier;
                     byte[] data = onMain(() -> {
-                        ((CaveBarrierApplication)Core.app).freeze();
+                        var app = (CaveBarrierApplication)Core.app;
+                        if(alreadyFrozen){
+                            if(!app.frozen()) throw new IllegalStateException("Startup barrier was lost");
+                        }else{
+                            app.freeze();
+                        }
                         asyncCore.awaitWorldTasks();
                         return CaveSaveStore.instance.captureWorld();
                     });
+                    unclaimedStartupBarrier = false;
                     activeBarrier = barrier;
                     out.writeByte(freeze); out.writeLong(barrier); out.writeInt(data.length);
                     out.write(CaveSimulationExchange.digest(data)); out.write(data); out.flush();
@@ -156,19 +167,20 @@ public final class CaveNetworkService{
                     long barrier = in.readLong(); int team = in.readInt(), capacity = in.readInt();
                     long revision = in.readLong(); int length = in.readInt();
                     int ticks = command == advance ? in.readInt() : 0;
+                    int sharedCapacity = command == advance ? in.readInt() : capacity;
                     if(activeBarrier == 0 || barrier != activeBarrier || team < 0 || team > 255 || capacity < 1 ||
-                        revision < 0 || length < 1 || length > 4096 ||
+                        revision < 0 || length < 1 || length > 4096 || sharedCapacity < 1 || sharedCapacity > capacity ||
                         (command == advance && (ticks < 1 || ticks > CaveNetworkProtocol.maxAdvanceTicks))){
                         throw new IOException("Invalid cave inventory replacement");
                     }
                     int[] counts = new int[length]; long total = 0;
                     for(int i = 0; i < length; i++){
                         counts[i] = in.readInt();
-                        if(counts[i] < 0 || counts[i] > capacity) throw new IOException("Invalid cave item amount");
+                        if(counts[i] < 0 || counts[i] > sharedCapacity) throw new IOException("Invalid cave item amount");
                         total += counts[i];
                     }
                     if(total > Integer.MAX_VALUE) throw new IOException("Cave inventory overflow");
-                    Replacement result = onMain(() -> replaceInventory(team, capacity, revision, counts, ticks));
+                    Replacement result = onMain(() -> replaceInventory(team, capacity, revision, counts, ticks, sharedCapacity));
                     out.writeByte(command); out.writeLong(barrier); out.writeInt(team); out.writeLong(result.revision());
                     if(command == advance){
                         out.writeInt(result.counts().length);
@@ -238,7 +250,7 @@ public final class CaveNetworkService{
         return new InventoryData(core.storageCapacity, revision, names, counts);
     }
 
-    private static Replacement replaceInventory(int team, int capacity, long revision, int[] counts, int ticks){
+    private static Replacement replaceInventory(int team, int capacity, long revision, int[] counts, int ticks, int sharedCapacity){
         CoreBuild core = caveCore(team);
         ItemModule module = core.items;
         if(core.storageCapacity != capacity || module.revision() != revision || counts.length != content.items().size || module.length() != counts.length){
@@ -251,19 +263,33 @@ public final class CaveNetworkService{
         // The parent must keep the surface game thread blocked during these
         // ticks; the child remains frozen between explicit advances. Pending
         // game tasks are replayed before the first tick, never between worlds.
-        if(ticks > 0){
-            ((CaveBarrierApplication)Core.app).drainFrozen();
-            for(int i = 0; i < ticks; i++){
-                ((MockGraphics)Core.graphics).incrementFrameId();
-                Time.updateGlobal();
-                asyncCore.begin();
-                logic.update();
-                netServer.update();
-                asyncCore.end();
+        int originalRuleCapacity = state.rules.caveStorageCapacity;
+        InventoryData result;
+        try{
+            if(ticks > 0){
+                state.rules.caveStorageCapacity = sharedCapacity;
+                core.storageCapacity = sharedCapacity;
+                ((CaveBarrierApplication)Core.app).drainFrozen();
+                for(int i = 0; i < ticks; i++){
+                    ((MockGraphics)Core.graphics).incrementFrameId();
+                    Time.updateGlobal();
+                    asyncCore.begin();
+                    logic.update();
+                    netServer.update();
+                    asyncCore.end();
+                }
+            }
+            asyncCore.awaitWorldTasks();
+            result = readInventory(team);
+            if(ticks > 0 && (core.storageCapacity != sharedCapacity || state.rules.caveStorageCapacity != sharedCapacity)){
+                throw new IllegalStateException("Shared cave capacity changed during advance");
+            }
+        }finally{
+            if(ticks > 0){
+                state.rules.caveStorageCapacity = originalRuleCapacity;
+                if(Team.get(team).core() == core) core.storageCapacity = capacity;
             }
         }
-        asyncCore.awaitWorldTasks();
-        InventoryData result = readInventory(team);
         if(Team.get(team).core() != core || core.items != module || core.storageCapacity != capacity){
             throw new IllegalStateException("Cave core changed during inventory advance");
         }

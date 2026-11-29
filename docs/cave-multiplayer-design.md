@@ -98,6 +98,15 @@ but deferred tasks, transfer handoffs, multi-team inventory, performance, and
 crash recovery remain unsolved; its snapshots are not production saves.
 The child snapshot by itself is not a paired save and must not be published as one.
 
+`CaveSerialNetworkBridge` is another uninstalled single-team experiment. It
+requires a child started frozen before its first tick, synchronizes the surface
+core before each bounded cave step, and publishes the resulting inventory and
+cave snapshot while the surface game thread is blocked. The child's temporary
+shared capacity cannot exceed either core's capacity. A test exercises a real
+cave item source and a smaller surface capacity. This does not implement player
+handoffs, recovery of deferred work, durable paired saves, multiple teams, or
+acceptable frame-time guarantees; it must not be used to enable gameplay.
+
 `CaveLiveInventoryBridge` is an uninstalled single-team experiment: it freezes
 one child, checks core identities/revisions, merges both inventories relative to
 an initial shared baseline, rejects negative or over-capacity results, and writes

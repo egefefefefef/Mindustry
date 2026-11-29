@@ -18,13 +18,17 @@ public final class CaveNetworkClient implements AutoCloseable{
     private final DataOutputStream output;
     private final ExecutorService executor;
     private final long timeoutMillis;
+    private final byte[] initialHash;
     private volatile boolean closed;
     private volatile Future<?> inFlight;
     private FrozenSnapshot frozen;
+    private boolean initiallyFrozen;
+    private boolean initialStateAvailable = true;
 
-    private CaveNetworkClient(Process process, long timeoutMillis){
+    private CaveNetworkClient(Process process, long timeoutMillis, byte[] initialHash){
         this.process = process;
         this.timeoutMillis = timeoutMillis;
+        this.initialHash = initialHash.clone();
         input = new DataInputStream(new BufferedInputStream(process.getInputStream()));
         output = new DataOutputStream(new BufferedOutputStream(process.getOutputStream()));
         executor = Executors.newSingleThreadExecutor(r -> {
@@ -42,7 +46,7 @@ public final class CaveNetworkClient implements AutoCloseable{
         }
         byte[] expected = CaveSimulationExchange.digest(snapshot);
         Process process = new ProcessBuilder(command).redirectError(stderrLog.toFile()).start();
-        var client = new CaveNetworkClient(process, timeoutMillis);
+        var client = new CaveNetworkClient(process, timeoutMillis, expected);
         try{
             client.call(() -> {
                 if(client.input.readInt() != CaveNetworkProtocol.magic || client.input.readInt() != CaveNetworkProtocol.version ||
@@ -50,6 +54,7 @@ public final class CaveNetworkClient implements AutoCloseable{
                 byte[] actual = new byte[32];
                 client.input.readFully(actual);
                 if(!MessageDigest.isEqual(expected, actual)) throw new IOException("Cave server snapshot mismatch");
+                client.initiallyFrozen = client.input.readBoolean();
                 return null;
             });
             return client;
@@ -57,6 +62,17 @@ public final class CaveNetworkClient implements AutoCloseable{
             client.abort();
             throw failure;
         }
+    }
+
+    /** Whether this child was held before its first game tick. */
+    public boolean initiallyFrozen(){ return initiallyFrozen; }
+
+    synchronized FrozenSnapshot freezeInitial(byte[] snapshot) throws IOException{
+        if(closed || !initiallyFrozen || !initialStateAvailable || snapshot == null ||
+            !MessageDigest.isEqual(initialHash, CaveSimulationExchange.digest(snapshot))){
+            throw new IOException("Cave child does not match an untouched frozen snapshot");
+        }
+        return freeze();
     }
 
     public record Status(double tick, int players, int weather){}
@@ -80,6 +96,7 @@ public final class CaveNetworkClient implements AutoCloseable{
      * save without quiescing both worlds and coordinating inventory and players.
      */
     public synchronized byte[] snapshot() throws IOException{
+        initialStateAvailable = false;
         return call(() -> {
             output.writeByte(CaveNetworkProtocol.snapshot); output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.snapshot) throw new IOException("Invalid cave snapshot response");
@@ -106,6 +123,7 @@ public final class CaveNetworkClient implements AutoCloseable{
      */
     public synchronized FrozenSnapshot freeze() throws IOException{
         if(frozen != null) throw new IllegalStateException("Cave server is already frozen");
+        initialStateAvailable = false;
         FrozenSnapshot result = call(() -> {
             output.writeByte(CaveNetworkProtocol.freeze); output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.freeze) throw new IOException("Invalid cave freeze response");
@@ -211,21 +229,26 @@ public final class CaveNetworkClient implements AutoCloseable{
      * publication are not coordinated. Never use it for gameplay yet.
      */
     public synchronized Inventory advanceFrozen(FrozenSnapshot barrier, Inventory expected, int[] inputCounts, int ticks) throws IOException{
+        return advanceFrozen(barrier, expected, inputCounts, ticks, expected == null ? 0 : expected.capacity);
+    }
+
+    public synchronized Inventory advanceFrozen(FrozenSnapshot barrier, Inventory expected, int[] inputCounts, int ticks, int sharedCapacity) throws IOException{
         requireBarrier(barrier);
         if(expected == null || expected.owner != this || expected.barrier != barrier || inputCounts == null ||
-            inputCounts.length != expected.counts.length || ticks < 1 || ticks > CaveNetworkProtocol.maxAdvanceTicks){
+            inputCounts.length != expected.counts.length || ticks < 1 || ticks > CaveNetworkProtocol.maxAdvanceTicks ||
+            sharedCapacity < 1 || sharedCapacity > expected.capacity){
             throw new IllegalArgumentException("Invalid frozen cave step");
         }
         int[] source = inputCounts.clone(); long total = 0;
         for(int amount : source){
-            if(amount < 0 || amount > expected.capacity) throw new IllegalArgumentException("Invalid cave step inventory");
+            if(amount < 0 || amount > sharedCapacity) throw new IllegalArgumentException("Invalid cave step inventory");
             total += amount;
         }
         if(total > Integer.MAX_VALUE) throw new IllegalArgumentException("Cave step inventory overflow");
         return call(() -> {
             output.writeByte(CaveNetworkProtocol.advance); output.writeLong(barrier.token);
             output.writeInt(expected.team); output.writeInt(expected.capacity); output.writeLong(expected.revision);
-            output.writeInt(source.length); output.writeInt(ticks);
+            output.writeInt(source.length); output.writeInt(ticks); output.writeInt(sharedCapacity);
             for(int amount : source) output.writeInt(amount);
             output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.advance || input.readLong() != barrier.token || input.readInt() != expected.team){
@@ -236,7 +259,7 @@ public final class CaveNetworkClient implements AutoCloseable{
             int[] result = new int[length]; long sum = 0;
             for(int i = 0; i < result.length; i++){
                 result[i] = input.readInt();
-                if(result[i] < 0 || result[i] > expected.capacity) throw new IOException("Invalid cave step item amount");
+                if(result[i] < 0 || result[i] > sharedCapacity) throw new IOException("Invalid cave step item amount");
                 sum += result[i];
             }
             if(sum > Integer.MAX_VALUE) throw new IOException("Cave step inventory overflow");
@@ -267,6 +290,7 @@ public final class CaveNetworkClient implements AutoCloseable{
         if(identity == null || lifetimeMillis < 1 || lifetimeMillis > 120_000){
             throw new IllegalArgumentException("Invalid cave admission request");
         }
+        initialStateAvailable = false;
         return call(() -> {
             output.writeByte(CaveNetworkProtocol.issue);
             output.writeUTF(identity.playerId()); output.writeUTF(identity.usid()); output.writeInt(identity.team());
@@ -288,6 +312,7 @@ public final class CaveNetworkClient implements AutoCloseable{
 
     public synchronized void revoke(String playerId) throws IOException{
         if(!valid(playerId)) throw new IllegalArgumentException("Invalid cave player identity");
+        initialStateAvailable = false;
         call(() -> {
             output.writeByte(CaveNetworkProtocol.revoke); output.writeUTF(playerId); output.flush();
             if(input.readUnsignedByte() != CaveNetworkProtocol.revoke) throw new IOException("Invalid cave revocation response");
