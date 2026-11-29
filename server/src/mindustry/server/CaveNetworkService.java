@@ -12,6 +12,7 @@ import mindustry.game.caves.CaveArchive;
 import mindustry.game.caves.CaveNetworkProtocol;
 import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveSimulationExchange;
+import mindustry.game.caves.CaveWorldTransfer;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
 import mindustry.world.blocks.storage.CoreBlock.CoreBuild;
@@ -46,16 +47,19 @@ public final class CaveNetworkService{
     public static void main(String[] args){
         DataOutputStream output = new DataOutputStream(new BufferedOutputStream(System.out));
         System.setOut(System.err);
-        if(args.length != 3 && (args.length != 4 || !"--frozen".equals(args[3]))){
-            System.err.println("Usage: CaveNetworkService input.msav isolated-data-directory loopback-port [--frozen]");
+        boolean generate = args.length == 7 && "--generate".equals(args[3]) && "--frozen".equals(args[6]);
+        if(!generate && args.length != 3 && (args.length != 4 || !"--frozen".equals(args[3]))){
+            System.err.println("Usage: CaveNetworkService input.msav isolated-data-directory loopback-port [--frozen | --generate seed team --frozen]");
             System.exit(2);
         }
         try{
             Path input = Path.of(args[0]).toAbsolutePath().normalize();
             Path data = Path.of(args[1]).toAbsolutePath().normalize();
             int port = Integer.parseInt(args[2]);
-            boolean initiallyFrozen = args.length == 4;
-            if(!Files.isRegularFile(input) || Files.size(input) < 1 || Files.size(input) > CaveArchive.maxSnapshotBytes || port < 1 || port > 65535){
+            boolean initiallyFrozen = args.length == 4 || generate;
+            long seed = generate ? Long.parseLong(args[4]) : 0;
+            int team = generate ? Integer.parseInt(args[5]) : 0;
+            if(!Files.isRegularFile(input) || Files.size(input) < 1 || Files.size(input) > CaveArchive.maxSnapshotBytes || port < 1 || port > 65535 || team < 0 || team > 255){
                 throw new IllegalArgumentException("Invalid cave snapshot or port");
             }
             byte[] expectedHash = CaveSimulationExchange.digest(input);
@@ -63,11 +67,12 @@ public final class CaveNetworkService{
             new CaveBarrierApplication(new ApplicationListener(){
                 @Override public void init(){
                     try{
-                        CaveSimulationWorker.initializeWorld(input, data, new Net(new ArcNetProvider(true)));
+                        CaveSimulationWorker.initializeWorld(input, data, new Net(new ArcNetProvider(true)), generate);
                         // Snapshot must not change between identity verification and load.
                         if(!java.util.Arrays.equals(expectedHash, CaveSimulationExchange.digest(input))){
-                            throw new IOException("Cave snapshot changed during startup");
+                            throw new IOException("World snapshot changed during startup");
                         }
+                        if(generate) CaveWorldTransfer.createInIsolatedProcess(seed, Team.get(team));
                         netServer.requireCaveAdmission(tickets);
                         state.set(State.playing);
                         net.host(port);
@@ -77,6 +82,14 @@ public final class CaveNetworkService{
                         output.writeInt(port);
                         output.write(expectedHash);
                         output.writeBoolean(initiallyFrozen);
+                        output.writeBoolean(generate);
+                        if(generate){
+                            asyncCore.awaitWorldTasks();
+                            byte[] generated = CaveSaveStore.instance.captureWorld();
+                            output.writeInt(generated.length);
+                            output.write(CaveSimulationExchange.digest(generated));
+                            output.write(generated);
+                        }
                         output.flush();
                         Thread reader = new Thread(() -> serve(new DataInputStream(new BufferedInputStream(System.in)), output, tickets, initiallyFrozen), "Cave server control");
                         reader.setDaemon(true);

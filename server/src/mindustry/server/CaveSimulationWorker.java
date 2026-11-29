@@ -147,6 +147,11 @@ public final class CaveSimulationWorker{
 
     /** The network variant is used only by the isolated, opt-in server prototype. */
     static void initializeWorld(Path input, Path data, Net isolatedNet) throws Exception{
+        initializeWorld(input, data, isolatedNet, false);
+    }
+
+    /** Load either a surface to generate from or an existing unpaired cave. */
+    static void initializeWorld(Path input, Path data, Net isolatedNet, boolean surface) throws Exception{
         if(isolatedNet == null) throw new IllegalArgumentException("Missing isolated network");
         // The child has its own Arc globals and its own empty data directory.
         Core.settings.setDataDirectory(new Fi(data.toFile()));
@@ -175,8 +180,9 @@ public final class CaveSimulationWorker{
         var meta = SaveIO.getMeta(SaveIO.getStream(file));
         if(meta.mods.length != 0) throw new IllegalArgumentException("Modded saves are not supported by the prototype");
         SaveIO.load(SaveIO.getStream(file), world.context);
-        if(!state.rules.caveInterior || state.isCampaign() || state.isEditor() || CaveSaveStore.instance.archive() != null){
-            throw new IllegalArgumentException("Expected an unpaired custom cave snapshot");
+        if(state.rules.caveInterior == surface || state.isCampaign() || state.isEditor() || CaveSaveStore.instance.archive() != null ||
+            (surface && !state.rules.caves)){
+            throw new IllegalArgumentException(surface ? "Expected an unpaired cave-enabled surface snapshot" : "Expected an unpaired custom cave snapshot");
         }
     }
 

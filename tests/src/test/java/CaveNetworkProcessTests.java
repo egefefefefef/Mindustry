@@ -98,6 +98,7 @@ class CaveNetworkProcessTests{
             byte[] digest = new byte[32]; read(reads, () -> { in.readFully(digest); return null; });
             assertArrayEquals(mindustry.game.caves.CaveSimulationExchange.digest(snapshot), digest);
             assertFalse(read(reads, in::readBoolean));
+            assertFalse(read(reads, in::readBoolean)); // existing cave, not generated from a surface
 
             double before = tick(out, in, reads);
             assertEquals(surfaceTick, state.tick, "Child cannot mutate the parent world");
@@ -503,11 +504,9 @@ class CaveNetworkProcessTests{
             world.tile(5, 5).setBlock(Blocks.copperWall, Team.sharded);
             Team.sharded.core().items.clear();
             Team.sharded.core().items.set(mindustry.content.Items.copper, 100);
-            CaveWorldTransfer.createCave(36912);
-            CaveWorldTransfer.travel();
             mindustry.game.caves.CaveBackground.instance.setPlan(null);
             Path input = directory.resolve("serial-players.msav");
-            Files.write(input, CaveSaveStore.instance.archive().inactiveWorld());
+            Files.write(input, CaveSaveStore.instance.captureWorld());
             InetAddress localhost = InetAddress.getByName("127.0.0.1");
             int port;
             try(var tcp = new ServerSocket(0, 1, localhost)){
@@ -517,9 +516,15 @@ class CaveNetworkProcessTests{
             String classpath = System.getProperty("cave.worker.test.classpath");
             String java = Path.of(System.getProperty("java.home"), "bin", "java").toString();
             var command = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
-                input.toString(), directory.resolve("serial-players-data").toString(), String.valueOf(port), "--frozen");
-            try(var control = CaveNetworkClient.launch(command, log, input, port, 30000);
-                var bridge = new CaveSerialNetworkBridge(control, Team.sharded::core, Team.sharded.id)){
+                input.toString(), directory.resolve("serial-players-data").toString(), String.valueOf(port),
+                "--generate", "36912", String.valueOf(Team.sharded.id), "--frozen");
+            try(var control = CaveNetworkClient.launch(command, log, input, port, 30000)){
+                byte[] cave = control.generatedInitialSnapshot();
+                assertNotNull(cave);
+                assertFalse(state.rules.caveInterior);
+                assertSame(Blocks.copperWall, world.tile(5, 5).block());
+                CaveSaveStore.instance.setArchive(new mindustry.game.caves.CaveArchive(false, 36912, cave));
+                try(var bridge = new CaveSerialNetworkBridge(control, Team.sharded::core, Team.sharded.id)){
                 String token1 = control.issue(new CaveAdmissionTickets.Identity("serial-one", "session-one", Team.sharded.id, "One", "en", 0xffffffff, false), 30000);
                 String token2 = control.issue(new CaveAdmissionTickets.Identity("serial-two", "session-two", Team.sharded.id, "Two", "en", 0xffffffff, false), 30000);
                 var ready1 = new CountDownLatch(1);
@@ -565,6 +570,7 @@ class CaveNetworkProcessTests{
                 assertEquals(1, control.status().players(), "The other cave player remains connected");
                 assertFalse(state.rules.caveInterior);
                 assertSame(Blocks.copperWall, world.tile(5, 5).block());
+                }
             }
         }catch(Throwable failure){
             String childLog = Files.exists(log) ? Files.readString(log) : "child did not start";

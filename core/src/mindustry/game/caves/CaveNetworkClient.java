@@ -23,6 +23,7 @@ public final class CaveNetworkClient implements AutoCloseable{
     private volatile Future<?> inFlight;
     private FrozenSnapshot frozen;
     private boolean initiallyFrozen;
+    private byte[] generatedInitialSnapshot;
     private boolean initialStateAvailable = true;
 
     private CaveNetworkClient(Process process, long timeoutMillis, byte[] initialHash){
@@ -55,6 +56,11 @@ public final class CaveNetworkClient implements AutoCloseable{
                 client.input.readFully(actual);
                 if(!MessageDigest.isEqual(expected, actual)) throw new IOException("Cave server snapshot mismatch");
                 client.initiallyFrozen = client.input.readBoolean();
+                boolean generated = client.input.readBoolean();
+                if(generated){
+                    if(!client.initiallyFrozen) throw new IOException("Generated cave must start frozen");
+                    client.generatedInitialSnapshot = client.readSnapshot();
+                }
                 return null;
             });
             return client;
@@ -67,9 +73,15 @@ public final class CaveNetworkClient implements AutoCloseable{
     /** Whether this child was held before its first game tick. */
     public boolean initiallyFrozen(){ return initiallyFrozen; }
 
+    /** Generated cave snapshot, or null when the child loaded an existing cave. */
+    public byte[] generatedInitialSnapshot(){
+        return generatedInitialSnapshot == null ? null : generatedInitialSnapshot.clone();
+    }
+
     synchronized FrozenSnapshot freezeInitial(byte[] snapshot) throws IOException{
+        byte[] expectedHash = generatedInitialSnapshot == null ? initialHash : CaveSimulationExchange.digest(generatedInitialSnapshot);
         if(closed || !initiallyFrozen || !initialStateAvailable || snapshot == null ||
-            !MessageDigest.isEqual(initialHash, CaveSimulationExchange.digest(snapshot))){
+            !MessageDigest.isEqual(expectedHash, CaveSimulationExchange.digest(snapshot))){
             throw new IOException("Cave child does not match an untouched frozen snapshot");
         }
         return freeze();

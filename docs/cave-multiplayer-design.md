@@ -60,8 +60,14 @@ Restart invalidates all outstanding tickets. Bearer tokens require protection in
 the private listener until the complete integration is tested.
 
 `CaveNetworkService` is an isolated, disposable headless cave server for
-integration work. It loads an unpaired cave snapshot, advances the real world in
-its own JVM, listens on loopback, enforces ticket admission, and accepts a small
+integration work. It loads an unpaired cave snapshot, or can generate a new cave
+from an unpaired cave-enabled surface snapshot inside the child process using
+`--generate <seed> <team> --frozen`. Generation copies the team's core inventory
+and returns the bounded, checksummed generated snapshot in the startup handshake;
+the child cannot advance before a serialized bridge claims its initial barrier.
+This avoids temporarily replacing the parent surface to create the cave. Only
+unmodded custom worlds with a valid team core are supported. It advances the real
+world in its own JVM, listens on loopback, enforces ticket admission, and accepts a small
 control protocol over inherited process pipes. Its control channel stops the
 child when the parent closes the pipe. Cave content is available only to that
 headless, loopback, admission-gated cave server; normal multiplayer surface and

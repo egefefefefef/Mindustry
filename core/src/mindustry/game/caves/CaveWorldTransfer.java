@@ -39,31 +39,7 @@ public final class CaveWorldTransfer{
         byte[] surface = store.captureWorld();
         store.transferring(true);
         try{
-            logic.reset();
-            state.rules = caveRules;
-            state.rules.waves = false;
-            state.rules.attackMode = false;
-            state.rules.pvp = false;
-            // Surface map bounds and space environments do not describe the new underground map.
-            state.rules.limitMapArea = false;
-            state.rules.env = defaultEnv;
-            state.rules.weatherCycle = false;
-            state.rules.caveInterior = true;
-            state.rules.weather.clear();
-            state.rules.coreIncinerates = false;
-            state.rules.caveStorageCapacity = capacity;
-            // Only the generated cave core should manage the shared inventory.
-            state.rules.blockWhitelist = false;
-            for(var block : content.blocks()) if(block instanceof CoreBlock) state.rules.bannedBlocks.add(block);
-            state.map = surfaceMap;
-            world.loadGenerator(128, 128, tiles -> {
-                CaveMapGenerator.populate(tiles, seed);
-                tiles.getn(64, 64).setBlock(CaveContent.caveCore, team);
-                tiles.getn(70, 64).setBlock(CaveContent.cavePortal, team);
-            });
-            CoreBuild caveCore = team.core();
-            if(caveCore == null || caveCore.storageCapacity < capacity) throw new IllegalStateException("Failed to create the cave core");
-            caveCore.items.set(items);
+            CoreBuild caveCore = generateCave(seed, team, capacity, items, caveRules, surfaceMap);
             store.setArchive(new CaveArchive(true, seed, surface));
             if(player != null){
                 player.team(team);
@@ -83,6 +59,57 @@ public final class CaveWorldTransfer{
         }finally{
             store.transferring(false);
         }
+    }
+
+    /**
+     * Generate in a disposable, headless process from a loaded surface snapshot.
+     * The process must not have opened its network listener yet. This replaces
+     * its world, so it must never be called in the surface server process.
+     * The caller owns failure handling and must discard the child on any error.
+     */
+    public static void createInIsolatedProcess(long seed, Team team){
+        if(!headless || net == null || net.active() || state == null || state.isCampaign() || state.isEditor() ||
+            state.rules.caveInterior || !state.rules.caves || CaveSaveStore.instance.archive() != null || team == null){
+            throw new IllegalStateException("Expected an unpaired cave-enabled surface in an isolated offline process");
+        }
+        CoreBuild source = team.core();
+        if(source == null || source.items == null || source.storageCapacity < 1){
+            throw new IllegalStateException("A surface team core is required");
+        }
+        if(asyncCore != null) asyncCore.awaitWorldTasks();
+        ItemModule items = source.items.copy();
+        int capacity = source.storageCapacity;
+        for(var item : content.items()){
+            if(items.get(item) < 0 || items.get(item) > capacity) throw new IllegalStateException("Invalid surface core inventory");
+        }
+        generateCave(seed, team, capacity, items, state.rules.copy(), state.map);
+    }
+
+    private static CoreBuild generateCave(long seed, Team team, int capacity, ItemModule items, Rules caveRules, mindustry.maps.Map surfaceMap){
+        logic.reset();
+        state.rules = caveRules;
+        state.rules.waves = false;
+        state.rules.attackMode = false;
+        state.rules.pvp = false;
+        state.rules.limitMapArea = false;
+        state.rules.env = defaultEnv;
+        state.rules.weatherCycle = false;
+        state.rules.caveInterior = true;
+        state.rules.weather.clear();
+        state.rules.coreIncinerates = false;
+        state.rules.caveStorageCapacity = capacity;
+        state.rules.blockWhitelist = false;
+        for(var block : content.blocks()) if(block instanceof CoreBlock) state.rules.bannedBlocks.add(block);
+        state.map = surfaceMap;
+        world.loadGenerator(128, 128, tiles -> {
+            CaveMapGenerator.populate(tiles, seed);
+            tiles.getn(64, 64).setBlock(CaveContent.caveCore, team);
+            tiles.getn(70, 64).setBlock(CaveContent.cavePortal, team);
+        });
+        CoreBuild caveCore = team.core();
+        if(caveCore == null || caveCore.storageCapacity < capacity) throw new IllegalStateException("Failed to create the cave core");
+        caveCore.items.set(items);
+        return caveCore;
     }
 
     /** Switch to the inactive world recorded in the current save. */
