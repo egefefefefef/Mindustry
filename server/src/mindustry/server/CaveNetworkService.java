@@ -12,6 +12,7 @@ import mindustry.game.caves.CaveSaveStore;
 import mindustry.game.caves.CaveSimulationExchange;
 import mindustry.net.ArcNetProvider;
 import mindustry.net.Net;
+import mindustry.world.blocks.storage.CoreBlock.CoreBuild;
 
 import java.io.*;
 import java.nio.file.*;
@@ -34,6 +35,7 @@ public final class CaveNetworkService{
     public static final int status = CaveNetworkProtocol.status, issue = CaveNetworkProtocol.issue;
     public static final int revoke = CaveNetworkProtocol.revoke, quit = CaveNetworkProtocol.quit, snapshot = CaveNetworkProtocol.snapshot;
     public static final int freeze = CaveNetworkProtocol.freeze, resume = CaveNetworkProtocol.resume;
+    public static final int inventory = CaveNetworkProtocol.inventory, replaceInventory = CaveNetworkProtocol.replaceInventory;
     private static final long requestTimeout = 10;
 
     private CaveNetworkService(){}
@@ -137,6 +139,32 @@ public final class CaveNetworkService{
                     onMain(() -> { ((CaveBarrierApplication)Core.app).resume(); return null; });
                     activeBarrier = 0;
                     out.writeByte(resume); out.writeLong(barrier); out.flush();
+                }else if(command == inventory){
+                    long barrier = in.readLong(); int team = in.readInt();
+                    if(activeBarrier == 0 || barrier != activeBarrier || team < 0 || team > 255) throw new IOException("Invalid cave inventory request");
+                    InventoryData data = onMain(() -> readInventory(team));
+                    out.writeByte(inventory); out.writeLong(barrier); out.writeInt(team);
+                    out.writeInt(data.capacity()); out.writeLong(data.revision()); out.writeInt(data.names().length);
+                    for(int i = 0; i < data.names().length; i++){
+                        out.writeUTF(data.names()[i]); out.writeInt(data.counts()[i]);
+                    }
+                    out.flush();
+                }else if(command == replaceInventory){
+                    long barrier = in.readLong(); int team = in.readInt(), capacity = in.readInt();
+                    long revision = in.readLong(); int length = in.readInt();
+                    if(activeBarrier == 0 || barrier != activeBarrier || team < 0 || team > 255 || capacity < 1 ||
+                        revision < 0 || length < 1 || length > 4096) throw new IOException("Invalid cave inventory replacement");
+                    int[] counts = new int[length]; long total = 0;
+                    for(int i = 0; i < length; i++){
+                        counts[i] = in.readInt();
+                        if(counts[i] < 0 || counts[i] > capacity) throw new IOException("Invalid cave item amount");
+                        total += counts[i];
+                    }
+                    if(total > Integer.MAX_VALUE) throw new IOException("Cave inventory overflow");
+                    Replacement result = onMain(() -> replaceInventory(team, capacity, revision, counts));
+                    out.writeByte(replaceInventory); out.writeLong(barrier); out.writeInt(team); out.writeLong(result.revision());
+                    out.writeInt(result.snapshot().length); out.write(CaveSimulationExchange.digest(result.snapshot()));
+                    out.write(result.snapshot()); out.flush();
                 }else if(command == issue){
                     String player = in.readUTF(), usid = in.readUTF();
                     int team = in.readInt();
@@ -166,6 +194,47 @@ public final class CaveNetworkService{
             tickets.close();
             System.exit(1);
         }
+    }
+
+    private record InventoryData(int capacity, long revision, String[] names, int[] counts){}
+    private record Replacement(long revision, byte[] snapshot){}
+
+    private static CoreBuild caveCore(int team){
+        if(!((CaveBarrierApplication)Core.app).frozen()) throw new IllegalStateException("Cave inventory requires a barrier");
+        CoreBuild core = Team.get(team).core();
+        if(core == null || core.block != CaveContent.caveCore || core.items == null || core.storageCapacity < 1){
+            throw new IllegalStateException("Cave core unavailable");
+        }
+        return core;
+    }
+
+    private static InventoryData readInventory(int team){
+        CoreBuild core = caveCore(team);
+        int size = content.items().size;
+        if(size < 1 || size > 4096) throw new IllegalStateException("Invalid cave item registry");
+        String[] names = new String[size]; int[] counts = new int[size]; long total = 0;
+        for(int i = 0; i < size; i++){
+            names[i] = content.item(i).name;
+            counts[i] = core.items.get(content.item(i));
+            if(counts[i] < 0 || counts[i] > core.storageCapacity) throw new IllegalStateException("Invalid cave inventory");
+            total += counts[i];
+        }
+        if(total > Integer.MAX_VALUE || core.items.revision() < 0) throw new IllegalStateException("Invalid cave inventory total or revision");
+        return new InventoryData(core.storageCapacity, core.items.revision(), names, counts);
+    }
+
+    private static Replacement replaceInventory(int team, int capacity, long revision, int[] counts){
+        CoreBuild core = caveCore(team);
+        if(core.storageCapacity != capacity || core.items.revision() != revision || counts.length != content.items().size){
+            throw new IllegalStateException("Stale cave inventory transaction");
+        }
+        for(int i = 0; i < counts.length; i++) core.items.set(content.item(i), counts[i]);
+        asyncCore.awaitWorldTasks();
+        byte[] snapshot = CaveSaveStore.instance.captureWorld();
+        if(Team.get(team).core() != core || core.storageCapacity != capacity){
+            throw new IllegalStateException("Cave core changed during inventory capture");
+        }
+        return new Replacement(core.items.revision(), snapshot);
     }
 
     private static <T> T onMain(Supplier<T> action) throws Exception{

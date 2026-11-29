@@ -85,8 +85,11 @@ snapshot hash, protocol and port, and discards the process on timeout or protoco
 failure. It can also freeze the child at a game-thread boundary and capture a
 checksum-verified snapshot while clients are connected. While frozen, logic and
 posted application tasks are held in a bounded queue until the matching single-use
-resume; overflow terminates the child. Tests verify that ticks stop and a client
-disconnect waits until resume. The caller still has to freeze the surface, reconcile
+resume; overflow terminates the child. While frozen, IPC can read a cave team's
+core inventory with item-name and revision checks, then compare-and-replace its
+counts and capture the updated snapshot. Tests verify ticks stop, a disconnect
+waits until resume, and updated counts survive loading a new child. These are not
+a two-world transaction: the caller still has to freeze the surface, reconcile
 inventory and player locations, handle failure and atomically persist both worlds.
 The child snapshot by itself is not a paired save and must not be published as one. Integration tests run the child alongside a separate surface world and
 use ArcNet clients to check admission, revocation and replay rejection. A test-only

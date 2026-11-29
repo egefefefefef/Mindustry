@@ -212,8 +212,36 @@ class CaveNetworkProcessTests{
                 Thread.sleep(100);
                 assertEquals(frozenTick, control.status().tick());
                 assertThrows(IllegalStateException.class, control::freeze);
+                String[] itemNames = new String[content.items().size];
+                for(var item : content.items()) itemNames[item.id] = item.name;
+                var inventory = control.inventory(barrier, Team.sharded.id, itemNames);
+                int[] replacement = inventory.counts();
+                int copper = mindustry.content.Items.copper.id;
+                replacement[copper] += replacement[copper] == inventory.capacity() ? -1 : 1;
+                var updated = control.replaceInventory(barrier, inventory, replacement);
+                assertArrayEquals(replacement, updated.counts());
+                assertTrue(updated.revision() > inventory.revision());
+                int[] invalid = replacement.clone(); invalid[copper] = -1;
+                assertThrows(IllegalArgumentException.class, () -> control.replaceInventory(barrier, updated, invalid));
+                assertArrayEquals(replacement, control.inventory(barrier, Team.sharded.id, itemNames).counts());
+                Path restoredSnapshot = directory.resolve("updated-cave.msav");
+                Files.write(restoredSnapshot, barrier.snapshot());
+                int restoredPort;
+                try(var tcp = new ServerSocket(0, 1, localhost)){
+                    restoredPort = tcp.getLocalPort();
+                    try(var udp = new DatagramSocket(new InetSocketAddress(localhost, restoredPort))){ assertEquals(restoredPort, udp.getLocalPort()); }
+                }
+                var restoredCommand = List.of(java, "-cp", classpath, "mindustry.server.CaveNetworkService",
+                    restoredSnapshot.toString(), directory.resolve("restored-data").toString(), String.valueOf(restoredPort));
+                try(var restored = CaveNetworkClient.launch(restoredCommand, directory.resolve("restored.log"), restoredSnapshot, restoredPort, 30000)){
+                    var restoredBarrier = restored.freeze();
+                    assertArrayEquals(replacement, restored.inventory(restoredBarrier, Team.sharded.id, itemNames).counts(),
+                        "Updated inventory must survive loading the captured cave snapshot");
+                    restored.resume(restoredBarrier);
+                }
                 control.resume(barrier);
                 assertThrows(IllegalArgumentException.class, () -> control.resume(barrier));
+                assertThrows(IllegalArgumentException.class, () -> control.inventory(barrier, Team.sharded.id, itemNames));
                 String token = control.issue(new CaveAdmissionTickets.Identity("player", "session", Team.sharded.id, "Player", "en", 0xff00ffff, false), 30000);
                 control.revoke("player");
                 var disconnected = new CountDownLatch(1);

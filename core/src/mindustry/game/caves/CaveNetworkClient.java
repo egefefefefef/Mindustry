@@ -91,7 +91,7 @@ public final class CaveNetworkClient implements AutoCloseable{
     public static final class FrozenSnapshot{
         private final CaveNetworkClient owner;
         private final long token;
-        private final byte[] snapshot;
+        private volatile byte[] snapshot;
         private FrozenSnapshot(CaveNetworkClient owner, long token, byte[] snapshot){
             this.owner = owner; this.token = token; this.snapshot = snapshot;
         }
@@ -128,6 +128,84 @@ public final class CaveNetworkClient implements AutoCloseable{
             return null;
         });
         frozen = null;
+    }
+
+    /** A child core inventory tied to one frozen barrier and mutation revision. */
+    public static final class Inventory{
+        private final CaveNetworkClient owner;
+        private final FrozenSnapshot barrier;
+        private final int team, capacity;
+        private final long revision;
+        private final int[] counts;
+        private Inventory(CaveNetworkClient owner, FrozenSnapshot barrier, int team, int capacity, long revision, int[] counts){
+            this.owner = owner; this.barrier = barrier; this.team = team;
+            this.capacity = capacity; this.revision = revision; this.counts = counts.clone();
+        }
+        public int team(){ return team; }
+        public int capacity(){ return capacity; }
+        public long revision(){ return revision; }
+        public int[] counts(){ return counts.clone(); }
+    }
+
+    /** Read a frozen core, rejecting incompatible item registries. */
+    public synchronized Inventory inventory(FrozenSnapshot barrier, int team, String[] expectedNames) throws IOException{
+        requireBarrier(barrier);
+        if(team < 0 || team > 255 || expectedNames == null || expectedNames.length < 1 || expectedNames.length > 4096){
+            throw new IllegalArgumentException("Invalid cave inventory request");
+        }
+        String[] names = expectedNames.clone();
+        for(String name : names) if(!valid(name)) throw new IllegalArgumentException("Invalid item identity");
+        return call(() -> {
+            output.writeByte(CaveNetworkProtocol.inventory); output.writeLong(barrier.token); output.writeInt(team); output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.inventory || input.readLong() != barrier.token || input.readInt() != team){
+                throw new IOException("Invalid cave inventory response");
+            }
+            int capacity = input.readInt(); long revision = input.readLong(); int length = input.readInt();
+            if(capacity < 1 || revision < 0 || length != names.length) throw new IOException("Incompatible cave inventory header");
+            int[] counts = new int[length]; long total = 0;
+            for(int i = 0; i < length; i++){
+                if(!names[i].equals(input.readUTF())) throw new IOException("Cave item registry differs from surface");
+                counts[i] = input.readInt();
+                if(counts[i] < 0 || counts[i] > capacity) throw new IOException("Invalid cave item amount");
+                total += counts[i];
+            }
+            if(total > Integer.MAX_VALUE) throw new IOException("Cave inventory overflow");
+            return new Inventory(this, barrier, team, capacity, revision, counts);
+        });
+    }
+
+    /**
+     * Compare-and-replace the frozen cave core and update the barrier's snapshot.
+     * This does not update the surface and is NOT an atomic two-world commit.
+     * The caller must discard the child if it cannot publish both worlds safely.
+     */
+    public synchronized Inventory replaceInventory(FrozenSnapshot barrier, Inventory expected, int[] replacement) throws IOException{
+        requireBarrier(barrier);
+        if(expected == null || expected.owner != this || expected.barrier != barrier || replacement == null ||
+            replacement.length != expected.counts.length) throw new IllegalArgumentException("Invalid cave inventory transaction");
+        int[] counts = replacement.clone(); long total = 0;
+        for(int amount : counts){
+            if(amount < 0 || amount > expected.capacity) throw new IllegalArgumentException("Invalid cave item amount");
+            total += amount;
+        }
+        if(total > Integer.MAX_VALUE) throw new IllegalArgumentException("Cave inventory overflow");
+        return call(() -> {
+            output.writeByte(CaveNetworkProtocol.replaceInventory); output.writeLong(barrier.token);
+            output.writeInt(expected.team); output.writeInt(expected.capacity); output.writeLong(expected.revision); output.writeInt(counts.length);
+            for(int amount : counts) output.writeInt(amount);
+            output.flush();
+            if(input.readUnsignedByte() != CaveNetworkProtocol.replaceInventory || input.readLong() != barrier.token ||
+                input.readInt() != expected.team) throw new IOException("Invalid cave inventory replacement response");
+            long revision = input.readLong();
+            if(revision < expected.revision) throw new IOException("Invalid cave inventory revision");
+            byte[] snapshot = readSnapshot();
+            barrier.snapshot = snapshot;
+            return new Inventory(this, barrier, expected.team, expected.capacity, revision, counts);
+        });
+    }
+
+    private void requireBarrier(FrozenSnapshot barrier){
+        if(barrier == null || barrier.owner != this || barrier != frozen) throw new IllegalArgumentException("Invalid cave barrier");
     }
 
     private byte[] readSnapshot() throws IOException{
